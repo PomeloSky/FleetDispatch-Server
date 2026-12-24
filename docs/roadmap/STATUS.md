@@ -16,6 +16,13 @@
 | E06 | PASS | `/admin/audit` 的篩選與 `outcome`、`/admin/audit/export`、稽核紀錄頁的篩選與匯出。待獨立審查 |
 | E09 | TODO | 已有自動遷移與遷移前備份；缺預檢，資料庫版本比程式新時也沒有拒絕 |
 | E11 | TODO | |
+| ZT01 | PASS | 到期、閒置、撤銷、降級、改綁定都在下一個請求生效；權杖只存雜湊；重新配對產生新的身分。測試 `authorization-suite.mjs`、`web-session-suite.mjs`、`web-session-local.test.mjs`。待獨立審查 |
+| ZT02 | PASS | 裝置 ID 不能當作身分證明（逐一端點測試）；裝置的狀態、版本與活動見 E02、E05；撤銷裝置時它建立的配對碼一併失效。待獨立審查 |
+| ZT03 | TODO | 與 E04 同一批 |
+| ZT04 | PASS | 35 組端點與方法的角色、物件與欄位規則（[`../authorization.md`](../authorization.md)）；預設拒絕的路由表；`routes.test.mjs` 檢查三邊一致；`authorization-suite.mjs` 逐一負向測試。待獨立審查 |
+| ZT07 | TODO | |
+| ZT10 | DOING | 登入、配對、撤銷、權限變更、匯出、檢視個資、被拒絕的請求都有紀錄；備份與還原的紀錄未做 |
+| ZT13 | TODO | |
 
 **下一步**：E04（管理員兩步驟驗證）。測試指令：`scripts/test-local.sh quick`、`scripts/check-ui.sh`。
 
@@ -40,9 +47,9 @@ Node 24.24.0、npm ci（package-lock.json）、Docker 29.10.2、Playwright 1.63.
 | 日期 | 範圍 | 結果 |
 | --- | --- | --- |
 | 2026-12-24 | 基準 2fed481，`scripts/test-local.sh` 五種組合 | node 63、cloudflare 59、php-sqlite 72、php-mysql 8.4／MariaDB 10.6 69、php-mysql 8.1／MySQL 8.0 69，全部通過、0 失敗 |
-
 | 2026-12-25 | 資料表版本 4、E01、E02（Node 24.24.0） | node 67、cloudflare 61、php-sqlite 76、php-mysql 8.4／MariaDB 10.6 73、php-mysql 8.1／MySQL 8.0 73，0 失敗；瀏覽器 check-admin-ui 53 項、check-admin-host 11 項通過 |
 | 2026-12-25 | E05、E06 | node 69、cloudflare 63、php-sqlite 78、php-mysql 8.4／MariaDB 10.6 75、php-mysql 8.1／MySQL 8.0 75，0 失敗；瀏覽器 53＋18 項通過 |
+| 2026-12-25 | ZT04 授權清單與負向測試 | node 77、cloudflare 70、php-sqlite 85、php-mysql 8.4／MariaDB 10.6 82、php-mysql 8.1／MySQL 8.0 82，0 失敗；瀏覽器 53＋18 項通過 |
 
 基準與 P0-09 的本機測試是以 Node 22.24.0 執行主機與測試程式（之後 `scripts/test-local.sh` 會檢查，低於 24 就停止）；同一份程式在 Actions 51620637212 以 Node 24 跑過，五種組合全部通過。
 

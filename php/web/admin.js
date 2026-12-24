@@ -36,7 +36,7 @@
     'invalid-expected-revision': '版本號格式錯誤', 'vehicle-deleted': '刪除車輛時一併刪除',
   };
   /** 操作失敗的原因（1.3.0）。 */
-  const FAILURE_REASON = { invalid_code: '配對碼或設定碼錯誤', last_admin: '最後一位可以使用的管理員' };
+  const FAILURE_REASON = { invalid_code: '配對碼或設定碼錯誤', last_admin: '最後一位可以使用的管理員', role: '角色不允許', scope: '不在自己的範圍', csrf: '網頁來源驗證失敗' };
   const VARIANT = { cloudflare: 'Cloudflare Workers＋D1', php: 'PHP', docker: 'Docker／Node' };
   const PLATFORM = { ios: 'iOS', ipados: 'iPadOS', android: 'Android', macos: 'macOS', windows: 'Windows', web: '網頁' };
   const REQUEST_STATUS = { pending: '待簽核', approved: '已核准', rejected: '已退回', cancelled: '已取消' };
@@ -77,6 +77,7 @@
     'admin-expiring': ['所有管理員的登入都將在 3 天內到期', '請先建立管理員配對碼，或打開 App 同步一次。', '#codes', '建立配對碼'],
     'unsupported-clients': ['有裝置的 App 版本太舊', '請更新到 8.0 以上。', '#devices', '查看裝置'],
     'failed-logins': ['過去 24 小時有很多次登入或配對失敗', '如果不是自己人輸入錯誤，建議把網頁管理的網址改成不容易猜到的路徑。', '#audit?outcome=failed', '查看失敗的登入'],
+    'denied-requests': ['過去 24 小時有權限不足的請求', '已配對的裝置使用了角色不允許的功能。次數很多或不是自己人操作時，請解除那台裝置的配對。', '#audit?action=device%3Adenied', '查看'],
     conflicts: ['過去 24 小時的版本衝突', '兩台裝置改了同一筆資料；沒有寫入的內容保留在修改歷史。', '#history?outcome=notApplied', '查看'],
     'rejected-events': ['過去 24 小時被拒絕的修改', '通常是角色或資料範圍不允許。', '#history?outcome=notApplied', '查看'],
     'orphan-records': ['找不到車輛的紀錄', '車趟、保養、工單或巡檢的車牌已經沒有對應的車輛；資料仍然保留。'],
@@ -218,7 +219,8 @@
         p.remember === true ? '記住瀏覽器' : p.remember === false ? '不記住瀏覽器' : null,
         p.from && p.to ? `${roleText(p.from)} → ${roleText(p.to)}` : null,
         p.driverBinding && p.driverBinding.driverName ? `綁定 ${p.driverBinding.driverName}` : null,
-        typeof p.count === 'number' ? `${p.count} 個` : null, FAILURE_REASON[p.reason] || p.reason]
+        typeof p.count === 'number' ? `${p.count} 個` : null, typeof p.codes === 'number' ? `刪除 ${p.codes} 組未使用的配對碼` : null,
+        FAILURE_REASON[p.reason] || p.reason, p.route]
         .filter((v) => typeof v === 'string' && v !== '').join('・'),
       audit: () => (typeof p.count === 'number' ? `${fmtNum(p.count, 0)} 筆` : ''),
       pairingCode: () => [ROLE[p.role] || p.role, p.label, p.driverBinding && p.driverBinding.driverName ? `綁定 ${p.driverBinding.driverName}` : null,
@@ -1940,7 +1942,7 @@
   }
 
   async function unpairDevice(d) {
-    if (!window.confirm(`要解除「${d.name}」的配對嗎？那台裝置之後要重新以配對碼加入。`)) return;
+    if (!window.confirm(`要解除「${d.name}」的配對嗎？那台裝置之後要重新以配對碼加入。${d.role === 'admin' ? '它建立、還沒有使用的配對碼也會失效。' : ''}`)) return;
     try {
       await call('DELETE', 'admin/devices/' + encodeURIComponent(d.deviceId));
       toast('已解除配對', 'ok');
@@ -2242,6 +2244,7 @@
     ['device:web-login', '登入網頁管理'], ['device:pair', '配對裝置'], ['device:update', '變更角色或綁定'], ['device:revoke', '解除配對'],
     ['device:unpair', '自行解除配對（登出）'], ['device:web-revoke', '撤銷網頁登入'], ['device:web-revoke-all', '撤銷其他網頁登入'],
     ['pairingCode:create', '建立配對碼'], ['pairingCode:delete', '撤銷配對碼'], ['server:rename', '變更主機名稱'], ['audit:export', '匯出稽核紀錄'],
+    ['device:denied', '權限不足的請求'],
   ];
 
   async function viewAudit(panel, query) {
@@ -2323,6 +2326,7 @@
     'device:pair': '配對裝置', 'device:web-login': '登入網頁管理', 'device:web-upgrade': '網頁登入改用 Cookie', 'device:unpair': '自行解除配對（登出）',
     'device:update': '變更裝置的角色或綁定', 'device:revoke': '解除裝置的配對', 'pairingCode:create': '建立配對碼', 'pairingCode:delete': '撤銷配對碼',
     'server:rename': '變更主機名稱', 'device:web-revoke': '撤銷網頁登入', 'device:web-revoke-all': '撤銷其他網頁登入', 'audit:export': '匯出稽核紀錄',
+    'device:denied': '權限不足的請求',
   };
 
   function auditAction(a) {
@@ -2446,7 +2450,7 @@
         } }))));
     const others = sessions.filter((s) => !s.current).length;
     const all = h('button', { class: 'btn danger', type: 'button', text: '撤銷其他全部登入', disabled: others === 0, onclick: () => {
-      if (window.confirm(`要撤銷其他 ${others} 個瀏覽器的登入嗎？手機、平板與電腦上的 App 不受影響。`)) {
+      if (window.confirm(`要撤銷其他 ${others} 個瀏覽器的登入嗎？手機、平板與電腦上的 App 不受影響。這些瀏覽器建立、還沒有使用的配對碼也會失效。`)) {
         act(all, () => call('POST', 'admin/web-sessions/revoke-others'), (r) => `已撤銷 ${r.revoked} 個登入`);
       }
     } });

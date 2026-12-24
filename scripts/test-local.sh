@@ -31,7 +31,7 @@ run_node() (
   wait_ready http://127.0.0.1:18080/api/v1/info
   conformance http://127.0.0.1:18080 || { cat "$tmp/server.log"; exit 1; }
   # shellcheck disable=SC2086
-  FD_LOCAL_VARIANTS=node node --test conformance/migration-node.test.mjs $LOCAL_TESTS
+  FD_LOCAL_VARIANTS=node node --test conformance/routes.test.mjs conformance/migration-node.test.mjs $LOCAL_TESTS
 )
 
 run_cloudflare() (

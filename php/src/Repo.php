@@ -196,17 +196,31 @@ final class Repo
         $this->db->run('UPDATE fd_devices SET revoked_at = ?, token_hash = NULL WHERE device_id = ? AND revoked_at IS NULL', [$now, $id]);
     }
 
+    /** 刪除一台裝置建立、還可以使用的配對碼（管理員撤銷或降級這台裝置時；1.3.0）。回傳刪除的數量。 */
+    public function dropCodesOf(string $createdBy, int $now): int
+    {
+        return $this->db->run('DELETE FROM fd_pairing_codes WHERE used_at IS NULL AND expires_at > ? AND created_by = ?', [$now, $createdBy]);
+    }
+
     /**
      * 撤銷其他的網頁登入（1.3.0，platform 是 web；App 的配對不受影響）。在寫入交易中、確認呼叫者仍是可以使用的管理員之後呼叫。
-     * 回傳撤銷的數量。
+     * 同時刪除這些登入建立、還沒有使用的配對碼。回傳撤銷的登入與刪除的配對碼的數量。
+     *
+     * @return array{revoked: int, codes: int}
      */
-    public function revokeOtherWebSessions(string $callerId, int $now): int
+    public function revokeOtherWebSessions(string $callerId, int $now): array
     {
-        return $this->db->run(
+        $revoked = $this->db->run(
             "UPDATE fd_devices SET revoked_at = ?, token_hash = NULL
                WHERE platform = 'web' AND device_id != ? AND revoked_at IS NULL AND token_hash IS NOT NULL AND token_expires_at > ?",
             [$now, $callerId, $now],
         );
+        $codes = $this->db->run(
+            "DELETE FROM fd_pairing_codes WHERE used_at IS NULL AND expires_at > ?
+               AND created_by IN (SELECT device_id FROM fd_devices WHERE platform = 'web' AND revoked_at = ? AND device_id != ?)",
+            [$now, $now, $callerId],
+        );
+        return ['revoked' => $revoked, 'codes' => $codes];
     }
 
     /** @param array{driverUuid: string, driverName: string}|null $binding */
@@ -704,6 +718,14 @@ final class Repo
             'INSERT INTO fd_audit (at, device_id, device_name, entity, entity_id, operation, summary, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
             [$at, $deviceId, $deviceName, $entity, $entityId, $operation, $summary, $outcome],
         );
+    }
+
+    /** 某個時間之後某種操作的筆數（可以限定裝置）。 */
+    public function countAudit(string $operation, int $since, ?string $deviceId = null): int
+    {
+        return (int) ($deviceId === null
+            ? $this->db->value('SELECT COUNT(*) FROM fd_audit WHERE at > ? AND operation = ?', [$since, $operation])
+            : $this->db->value('SELECT COUNT(*) FROM fd_audit WHERE at > ? AND operation = ? AND device_id = ?', [$since, $operation, $deviceId]));
     }
 
     /**

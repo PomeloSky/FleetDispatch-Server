@@ -35,6 +35,7 @@ final class HostAdmin
         $counts = $repo->recordCounts();
         $outcomes = $repo->appOutcomesSince($now - self::DAY);
         $failures = $repo->failuresSince($now - self::DAY);
+        $denied = $repo->countAudit('denied', $now - self::DAY);
         $devices = $repo->listDevices();
 
         $active = array_values(array_filter($devices, static fn (array $d): bool => self::isUsable($d, $now)));
@@ -60,6 +61,7 @@ final class HostAdmin
             ['admin-expiring', 'warning', $expiring ? count($admins) : 0],
             ['unsupported-clients', 'warning', $compat['unsupported']],
             ['failed-logins', 'warning', $failures >= 10 ? $failures : 0],
+            ['denied-requests', 'info', $denied],
             ['conflicts', 'info', $last24h['conflict']],
             ['rejected-events', 'info', $last24h['rejected']],
             ['orphan-records', 'info', $repo->orphanRecords(Rules::VEHICLE_CHILDREN)],
@@ -87,7 +89,7 @@ final class HostAdmin
             ],
             'sync' => [
                 'lastWriteAt' => $repo->lastRecordWrite(), 'lastSyncAt' => $syncTimes === [] ? null : max($syncTimes),
-                'last24h' => $last24h, 'failedLogins24h' => $failures,
+                'last24h' => $last24h, 'failedLogins24h' => $failures, 'denied24h' => $denied,
             ],
             'devices' => ['active' => count($active), 'admins' => count($admins), 'stale' => $stale] + $compat,
             'issues' => $issues,
@@ -128,7 +130,7 @@ final class HostAdmin
     /**
      * DELETE /admin/web-sessions/{id}（在寫入交易中呼叫）：只接受網頁登入（App 的配對回 404）；自己這一個請用登出。
      *
-     * @return array<string, mixed> 撤銷前的裝置
+     * @return array{device: array<string, mixed>, codes: int} 撤銷前的裝置與一併刪除的配對碼數量
      */
     public static function revokeWebSession(Repo $repo, Session $s, string $rawId): array
     {
@@ -148,7 +150,7 @@ final class HostAdmin
             throw new ApiError(409, 'last_admin', '最後一位可以使用的管理員不能解除配對');
         }
         $repo->revokeDevice($id, $now);
-        return $d;
+        return ['device' => $d, 'codes' => $repo->dropCodesOf($id, $now)];
     }
 
     // ───────── 操作稽核（1.3.0，docs/protocol.md §7.11） ─────────
@@ -159,7 +161,7 @@ final class HostAdmin
     /** 匯出的摘要只列這些欄位（其他欄位可能含行程、備註、位置等內容，不寫進匯出檔）。 */
     private const DIGEST_KEYS = [
         'plateNumber', 'vehiclePlateNumber', 'name', 'title', 'itemName', 'partNumber', 'status', 'isCompleted', 'role', 'platform', 'via', 'remember',
-        'label', 'method', 'reason', 'count', 'from', 'to',
+        'label', 'method', 'route', 'reason', 'count', 'codes', 'from', 'to',
     ];
 
     /**
