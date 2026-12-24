@@ -22,7 +22,7 @@
     trip: '車趟', vehicle: '車輛', driver: '駕駛人', maintenance: '保養紀錄', maintenanceItem: '保養項目',
     preset: '派車預設值', tripRequest: '用車申請', part: '零件', workOrder: '工單', inspection: '巡檢',
   };
-  const AUDIT_ENTITY = { history: '修改歷史', device: '裝置', pairingCode: '配對碼', server: '主機設定' };
+  const AUDIT_ENTITY = { history: '修改歷史', audit: '稽核紀錄', device: '裝置', pairingCode: '配對碼', server: '主機設定' };
   const OPERATION = { create: '新增', update: '修改', delete: '刪除' };
   const OUTCOME = { applied: '已套用', rejected: '被拒絕', conflict: '版本衝突', ignored: '略過' };
   const SOURCE = { app: 'App', web: '網頁管理', api: 'API', cascade: '連鎖刪除' };
@@ -35,6 +35,8 @@
     'not-found': '主機上已經沒有這筆', 'vehicle-has-active-trips': '車輛還有出車中的車趟', 'payload-too-large': '內容太大',
     'invalid-expected-revision': '版本號格式錯誤', 'vehicle-deleted': '刪除車輛時一併刪除',
   };
+  /** 操作失敗的原因（1.3.0）。 */
+  const FAILURE_REASON = { invalid_code: '配對碼或設定碼錯誤', last_admin: '最後一位可以使用的管理員' };
   const VARIANT = { cloudflare: 'Cloudflare Workers＋D1', php: 'PHP', docker: 'Docker／Node' };
   const PLATFORM = { ios: 'iOS', ipados: 'iPadOS', android: 'Android', macos: 'macOS', windows: 'Windows', web: '網頁' };
   const REQUEST_STATUS = { pending: '待簽核', approved: '已核准', rejected: '已退回', cancelled: '已取消' };
@@ -52,7 +54,7 @@
   };
   const ENTITY_ROUTE = Object.fromEntries(Object.entries(LIST_ROUTES).map(([r, e]) => [e, r]));
   /** 子分頁所屬的側欄項目。 */
-  const ROUTE_NAV = { workorders: 'inspections', maintitems: 'maintenance', parts: 'maintenance', audit: 'history', health: 'settings' };
+  const ROUTE_NAV = { workorders: 'inspections', maintitems: 'maintenance', parts: 'maintenance', audit: 'history', health: 'settings', sessions: 'settings' };
   const ENTITY_NAV = {
     trip: 'trips', vehicle: 'vehicles', driver: 'drivers', tripRequest: 'requests', inspection: 'inspections', workOrder: 'inspections',
     maintenance: 'maintenance', maintenanceItem: 'maintenance', part: 'maintenance', preset: 'settings',
@@ -61,7 +63,7 @@
     inspections: [['inspections', '巡檢'], ['workorders', '工單']],
     maintenance: [['maintenance', '保養紀錄'], ['maintitems', '保養項目'], ['parts', '零件']],
     history: [['history', '修改前後歷史'], ['audit', '稽核紀錄']],
-    settings: [['settings', '主機設定'], ['health', '主機健康']],
+    settings: [['settings', '主機設定'], ['health', '主機健康'], ['sessions', '網頁登入']],
   };
   /** 裝置的 App 版本相容性（1.3.0）。 */
   const COMPAT = {
@@ -74,7 +76,7 @@
     'no-app-admin': ['沒有 App 是管理員', '只有瀏覽器是管理員時，登入到期或清除瀏覽器資料後就要用設定碼恢復。建議讓一台手機或平板也成為管理員。', '#codes', '建立配對碼'],
     'admin-expiring': ['所有管理員的登入都將在 3 天內到期', '請先建立管理員配對碼，或打開 App 同步一次。', '#codes', '建立配對碼'],
     'unsupported-clients': ['有裝置的 App 版本太舊', '請更新到 8.0 以上。', '#devices', '查看裝置'],
-    'failed-logins': ['過去 24 小時有很多次登入或配對失敗', '如果不是自己人輸入錯誤，建議把網頁管理的網址改成不容易猜到的路徑。'],
+    'failed-logins': ['過去 24 小時有很多次登入或配對失敗', '如果不是自己人輸入錯誤，建議把網頁管理的網址改成不容易猜到的路徑。', '#audit?outcome=failed', '查看失敗的登入'],
     conflicts: ['過去 24 小時的版本衝突', '兩台裝置改了同一筆資料；沒有寫入的內容保留在修改歷史。', '#history?outcome=notApplied', '查看'],
     'rejected-events': ['過去 24 小時被拒絕的修改', '通常是角色或資料範圍不允許。', '#history?outcome=notApplied', '查看'],
     'orphan-records': ['找不到車輛的紀錄', '車趟、保養、工單或巡檢的車牌已經沒有對應的車輛；資料仍然保留。'],
@@ -215,8 +217,10 @@
         p.via === 'setup' ? '以設定碼' : p.via === 'code' ? '以配對碼' : null,
         p.remember === true ? '記住瀏覽器' : p.remember === false ? '不記住瀏覽器' : null,
         p.from && p.to ? `${roleText(p.from)} → ${roleText(p.to)}` : null,
-        p.driverBinding && p.driverBinding.driverName ? `綁定 ${p.driverBinding.driverName}` : null]
+        p.driverBinding && p.driverBinding.driverName ? `綁定 ${p.driverBinding.driverName}` : null,
+        typeof p.count === 'number' ? `${p.count} 個` : null, FAILURE_REASON[p.reason] || p.reason]
         .filter((v) => typeof v === 'string' && v !== '').join('・'),
+      audit: () => (typeof p.count === 'number' ? `${fmtNum(p.count, 0)} 筆` : ''),
       pairingCode: () => [ROLE[p.role] || p.role, p.label, p.driverBinding && p.driverBinding.driverName ? `綁定 ${p.driverBinding.driverName}` : null,
         typeof p.expiresAt === 'number' ? `到 ${fmtTime(p.expiresAt)}` : null].filter((v) => typeof v === 'string' && v !== '').join('・'),
       server: () => (typeof p.from === 'string' && typeof p.to === 'string' ? `${p.from} → ${p.to}` : ''),
@@ -2232,23 +2236,70 @@
     await renderHistory(host, { entity: query.get('entity') || null, outcome: query.get('outcome') || null, source: query.get('source') || null }, false);
   }
 
-  async function viewAudit(panel) {
+  /** 稽核紀錄可以篩選的動作（1.3.0）：[值, 標題]，值是 `<種類>:<動作>`。 */
+  const AUDIT_ACTIONS = [
+    [':create', '新增資料'], [':update', '修改資料'], [':delete', '刪除資料'], [':view-pii', '查看個資'],
+    ['device:web-login', '登入網頁管理'], ['device:pair', '配對裝置'], ['device:update', '變更角色或綁定'], ['device:revoke', '解除配對'],
+    ['device:unpair', '自行解除配對（登出）'], ['device:web-revoke', '撤銷網頁登入'], ['device:web-revoke-all', '撤銷其他網頁登入'],
+    ['pairingCode:create', '建立配對碼'], ['pairingCode:delete', '撤銷配對碼'], ['server:rename', '變更主機名稱'], ['audit:export', '匯出稽核紀錄'],
+  ];
+
+  async function viewAudit(panel, query) {
+    const devices = await ensureDevices(true);
+    const actionSel = h('select', { id: 'a-action' }, h('option', { value: '', text: '全部' }),
+      AUDIT_ACTIONS.map(([v, label]) => h('option', { value: v, selected: query.get('action') === v, text: label })));
+    const deviceSel = h('select', { id: 'a-device' }, h('option', { value: '', text: '全部' }),
+      [...devices].sort((a, b) => a.name.localeCompare(b.name, 'zh-Hant')).map((d) => h('option', { value: d.deviceId, selected: query.get('deviceId') === d.deviceId, text: `${d.name}（${shortId(d.deviceId)}）` })));
+    const outcomeSel = h('select', { id: 'a-outcome' }, [['', '全部'], ['ok', '成功'], ['failed', '失敗']]
+      .map(([v, label]) => h('option', { value: v, selected: (query.get('outcome') || '') === v, text: label })));
+    const day = (key) => (ISO_DATE.test(query.get(key) || '') ? query.get(key) : '');
+    const fromInput = h('input', { type: 'date', id: 'a-from', value: day('from') });
+    const toInput = h('input', { type: 'date', id: 'a-to', value: day('to') });
+    const filters = new URLSearchParams();
+    const [entity, operation] = (query.get('action') || ':').split(':');
+    if (entity) filters.set('entity', entity);
+    if (operation) filters.set('operation', operation);
+    for (const k of ['deviceId', 'outcome']) if (query.get(k)) filters.set(k, query.get(k));
+    if (day('from')) filters.set('from', String(dayStartMs(day('from'))));
+    if (day('to')) filters.set('to', String(dayStartMs(day('to'), 1)));
+    const active = ['action', 'deviceId', 'outcome', 'from', 'to'].some((k) => query.get(k));
+    const form = h('form', { class: 'filters' },
+      h('div', { class: 'field' }, h('label', { for: 'a-action', text: '動作' }), actionSel),
+      h('div', { class: 'field' }, h('label', { for: 'a-device', text: '操作者' }), deviceSel),
+      h('div', { class: 'field' }, h('label', { for: 'a-outcome', text: '結果' }), outcomeSel),
+      h('div', { class: 'field' }, h('label', { for: 'a-from', text: '開始日期' }), fromInput),
+      h('div', { class: 'field' }, h('label', { for: 'a-to', text: '結束日期' }), toInput),
+      h('div', { class: 'row' }, h('button', { class: 'btn small', type: 'submit', text: '套用' }),
+        active ? h('button', { class: 'btn ghost small', type: 'button', text: '清除', onclick: () => navigate('#audit') }) : null));
+    form.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      if (fromInput.value && toInput.value && toInput.value < fromInput.value) {
+        toast('結束日期不能早於開始日期。');
+        return;
+      }
+      const q = new URLSearchParams();
+      for (const [k, v] of [['action', actionSel.value], ['deviceId', deviceSel.value], ['outcome', outcomeSel.value], ['from', fromInput.value], ['to', toInput.value]]) if (v) q.set(k, v);
+      navigate(hashFor('audit', q));
+    });
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    const download = h('button', { class: 'btn ghost small', type: 'button', text: '匯出 CSV',
+      onclick: (ev) => downloadCsv(`admin/audit/export?${new URLSearchParams([...filters, ['tz', tz]])}`, ev.currentTarget) });
     const tbody = h('tbody');
     const more = h('button', { class: 'btn ghost small', type: 'button', text: '載入更多' });
     let next = null;
     const append = async () => {
-      const r = await call('GET', 'admin/audit?limit=100' + (next ? '&before=' + next : ''));
+      const r = await call('GET', `admin/audit?${new URLSearchParams([...filters, ['limit', '100'], ...(next ? [['before', String(next)]] : [])])}`);
       for (const a of r.entries) {
         tbody.append(h('tr', null,
           h('td', { class: 'num', text: fmtTime(a.at) }),
           h('td', { text: text(a.deviceName) }),
-          h('td', { class: 'nowrap', text: auditAction(a) }),
+          h('td', { class: 'nowrap' }, auditAction(a), a.outcome === 'failed' ? [' ', h('span', { class: 'chip danger', text: '失敗' })] : null),
           h('td', null, ENTITY[a.entity] && a.entityId ? recordLink(a.entity, a.entityId, shortId(a.entityId)) : h('span', { class: 'mono', text: shortId(a.entityId) || '—' })),
           h('td', { class: 'clip', text: describe(a.entity, a.summary) })));
       }
       next = r.next;
       more.hidden = !next;
-      if (!tbody.firstChild) tbody.append(h('tr', null, h('td', { class: 'empty', colspan: '5', text: '還沒有任何稽核紀錄。' })));
+      if (!tbody.firstChild) tbody.append(h('tr', null, h('td', { class: 'empty', colspan: '5', text: active ? '沒有符合條件的稽核紀錄。' : '還沒有任何稽核紀錄。' })));
     };
     more.addEventListener('click', async () => {
       more.disabled = true;
@@ -2260,8 +2311,8 @@
       more.disabled = false;
     });
     await append();
-    clear(panel).append(card('稽核紀錄', '誰在什麼時候新增、修改或刪除了哪一筆資料，以及配對、登入、角色、配對碼、主機名稱、查看個資等管理操作（最新的在最上面）。稽核紀錄不含駕駛人的個資、權杖與配對碼。',
-      subtabs('audit'),
+    clear(panel).append(card('稽核紀錄', '誰在什麼時候新增、修改或刪除了哪一筆資料，以及配對、登入、角色、配對碼、主機名稱、查看個資等管理操作（最新的在最上面），包含失敗的登入與配對。稽核紀錄不含駕駛人的個資、權杖與配對碼；匯出的檔案另外省略行程內容。',
+      subtabs('audit'), form, h('div', { class: 'row end' }, download),
       h('div', { class: 'tablewrap' }, h('table', null,
         h('thead', null, h('tr', null, ['時間', '裝置', '動作', '資料', '摘要'].map((t) => h('th', { scope: 'col', text: t })))), tbody)),
       h('div', { class: 'row' }, more)));
@@ -2271,7 +2322,7 @@
   const ADMIN_ACTION = {
     'device:pair': '配對裝置', 'device:web-login': '登入網頁管理', 'device:web-upgrade': '網頁登入改用 Cookie', 'device:unpair': '自行解除配對（登出）',
     'device:update': '變更裝置的角色或綁定', 'device:revoke': '解除裝置的配對', 'pairingCode:create': '建立配對碼', 'pairingCode:delete': '撤銷配對碼',
-    'server:rename': '變更主機名稱',
+    'server:rename': '變更主機名稱', 'device:web-revoke': '撤銷網頁登入', 'device:web-revoke-all': '撤銷其他網頁登入', 'audit:export': '匯出稽核紀錄',
   };
 
   function auditAction(a) {
@@ -2364,8 +2415,48 @@
           ['已處理事件（保留 30 天）', `${fmtNum(r.data.processedEvents, 0)} 筆`], ['即時位置', `${fmtNum(r.data.locations, 0)} 筆`])));
   }
 
+  // ───────── 網頁登入（1.3.0） ─────────
+
+  async function viewSessions(panel) {
+    const { sessions } = await call('GET', 'admin/web-sessions');
+    const KIND = { remember: '記住瀏覽器', session: '不記住瀏覽器', legacy: '舊的登入方式' };
+    const act = async (button, fn, message) => {
+      button.disabled = true;
+      try {
+        const r = await fn();
+        toast(typeof message === 'function' ? message(r) : message, 'ok');
+      } catch (e) {
+        if (e.status === 401) return;
+        toast(e.message);
+      }
+      state.devices = null;
+      renderRoute();
+    };
+    const rows = sessions.map((s) => h('tr', null,
+      h('td', null, h('div', { text: s.name }), h('div', { class: 'muted small', text: KIND[s.kind] || s.kind }), s.current ? h('span', { class: 'chip accent', text: '這個瀏覽器' }) : null),
+      h('td', { class: 'nowrap', title: fmtTime(s.lastSeenAt), text: fmtAgo(s.lastSeenAt) }),
+      h('td', { class: 'num opt', text: fmtTime(s.signedInAt) }),
+      h('td', { class: 'num', text: fmtTime(s.expiresAt) }),
+      h('td', null, s.current ? h('button', { class: 'btn ghost small', type: 'button', text: '登出', onclick: logout })
+        : h('button', { class: 'btn danger small', type: 'button', text: '撤銷', 'aria-label': `撤銷 ${s.name} 的登入`, onclick: (ev) => {
+          const button = ev.currentTarget;
+          if (window.confirm(`要撤銷「${s.name}」的登入嗎？那個瀏覽器會立即登出，要用新的管理員配對碼重新登入。`)) {
+            act(button, () => call('DELETE', 'admin/web-sessions/' + encodeURIComponent(s.deviceId)), '已撤銷');
+          }
+        } }))));
+    const others = sessions.filter((s) => !s.current).length;
+    const all = h('button', { class: 'btn danger', type: 'button', text: '撤銷其他全部登入', disabled: others === 0, onclick: () => {
+      if (window.confirm(`要撤銷其他 ${others} 個瀏覽器的登入嗎？手機、平板與電腦上的 App 不受影響。`)) {
+        act(all, () => call('POST', 'admin/web-sessions/revoke-others'), (r) => `已撤銷 ${r.revoked} 個登入`);
+      }
+    } });
+    clear(panel).append(card('網頁登入', '目前登入網頁管理的瀏覽器。撤銷後那個瀏覽器立即登出；App 的配對不在這裡，請到「裝置」管理。看到不認得的登入時，請撤銷它並檢查稽核紀錄。',
+      subtabs('sessions'), h('div', { class: 'row' }, h('span', { class: 'spacer' }), refreshButton()),
+      table(['瀏覽器', '最近使用', '登入時間', '有效到', ''], rows, '目前沒有網頁登入。'), h('div', { class: 'row' }, all)));
+  }
+
   const VIEWS = {
-    health: viewHealth, overview: viewOverview, devices: viewDevices, codes: viewCodes, locations: viewLocations, reports: viewReports,
+    sessions: viewSessions, health: viewHealth, overview: viewOverview, devices: viewDevices, codes: viewCodes, locations: viewLocations, reports: viewReports,
     history: viewHistory, audit: viewAudit, settings: viewSettings,
   };
 

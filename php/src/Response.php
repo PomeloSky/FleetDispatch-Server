@@ -32,6 +32,18 @@ final class Response
         return new self($status, $body);
     }
 
+    /** CSV 下載：檔名同時給 ASCII 版本與 RFC 5987 的 UTF-8 版本。 */
+    public static function csv(string $filename, string $body): self
+    {
+        $ascii = preg_replace('/[^A-Za-z0-9._-]/', '_', $filename) ?? 'export.csv';
+        return self::raw(200, $body, [
+            'Content-Type' => 'text/csv; charset=utf-8',
+            'Content-Disposition' => 'attachment; filename="' . $ascii . '"; filename*=UTF-8\'\'' . rawurlencode($filename),
+            'Cache-Control' => 'no-store',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
+    }
+
     public static function noContent(): self
     {
         return new self(204);

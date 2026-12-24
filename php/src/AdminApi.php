@@ -670,13 +670,7 @@ final class AdminApi
         $body = Reports::exportCsv($kind, $this->reportInput(), $f);
         $filename = 'FleetDispatch_' . $kind . '_' . Reports::localDate($f['from'], $f['tz']) . '_' . Reports::localDate($f['to'] - 1, $f['tz'])
             . ($f['plate'] !== null ? '_' . $f['plate'] : '') . '.csv';
-        $ascii = preg_replace('/[^A-Za-z0-9._-]/', '_', $filename) ?? 'export.csv';
-        return Response::raw(200, $body, [
-            'Content-Type' => 'text/csv; charset=utf-8',
-            'Content-Disposition' => 'attachment; filename="' . $ascii . '"; filename*=UTF-8\'\'' . rawurlencode($filename),
-            'Cache-Control' => 'no-store',
-            'X-Content-Type-Options' => 'nosniff',
-        ]);
+        return Response::csv($filename, $body);
     }
 
     // ───────── 用車申請的簽核 ─────────

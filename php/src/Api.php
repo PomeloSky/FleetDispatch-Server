@@ -21,6 +21,8 @@ final class Api
     private const ACTIVITY_INTERVAL_MS = 5 * 60 * 1000;
     private const ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
     private const MAX_FAILURES = 10;
+    /** 登入與配對失敗的稽核紀錄每小時最多幾筆（所有來源合計）。 */
+    private const MAX_FAILED_AUDIT = 20;
     private const LOCATION_STALE_MS = 300 * 1000;
     private const LOCATION_TTL_MS = 30 * 60 * 1000;
 
@@ -60,6 +62,11 @@ final class Api
         ['admin/reports/export', ['GET']],
         // 1.3.0：主機健康（docs/protocol.md §7.9）
         ['admin/health', ['GET']],
+        // 1.3.0：網頁工作階段（§7.10）、稽核紀錄的匯出（§7.11）
+        ['admin/web-sessions', ['GET']],
+        ['admin/web-sessions/revoke-others', ['POST']],
+        ['admin/web-sessions/*', ['DELETE']],
+        ['admin/audit/export', ['GET']],
     ];
 
     /** 已處理事件的保留期間（毫秒）。 */
@@ -203,6 +210,22 @@ final class Api
             if ($is('GET', 'admin/history')) {
                 return Response::json($this->history($s));
             }
+            if ($is('GET', 'admin/web-sessions')) {
+                return Response::json(HostAdmin::webSessions($this->repo, $s));
+            }
+            if ($is('POST', 'admin/web-sessions/revoke-others')) {
+                return Response::json($this->revokeOtherWebSessions($s));
+            }
+            if ($is('DELETE', 'admin/web-sessions/*')) {
+                $this->db->transaction(function () use ($s, $seg): void {
+                    $d = HostAdmin::revokeWebSession($this->repo, $s, $seg[2]);
+                    $this->auditOp($s->deviceId, $s->deviceName, 'device', $d['device_id'], 'web-revoke', ['name' => $d['name'], 'role' => $d['role']]);
+                });
+                return Response::noContent();
+            }
+            if ($is('GET', 'admin/audit/export')) {
+                return $this->exportAudit($s);
+            }
             if ($is('GET', 'admin/health')) {
                 return Response::json(HostAdmin::health($this->repo, $this->db, $this->config));
             }
@@ -335,8 +358,8 @@ final class Api
             'setupRequired' => $this->repo->countActiveAdmins(Util::nowMs()) === 0,
             'setupConfigured' => $this->config->setupToken !== null,
             // 1.2.0：冪等、revision（expectedRevision 與 conflict）、修改前後歷史、網頁管理以 Cookie 登入；
-            // 1.3.0：回報 App 版本、主機健康。舊版 App 不使用，照舊運作。
-            'features' => ['liveLocations', 'audit', 'idempotency', 'revision', 'history', 'webSession', 'clientInfo', 'health'],
+            // 1.3.0：回報 App 版本、主機健康、網頁工作階段、稽核紀錄的篩選與匯出。舊版 App 不使用，照舊運作。
+            'features' => ['liveLocations', 'audit', 'idempotency', 'revision', 'history', 'webSession', 'clientInfo', 'health', 'webSessions', 'auditFilter'],
             'schemaVersion' => $this->db->schemaVersion(),
             'limits' => ['maxEventsPerRequest' => self::MAX_EVENTS_PER_REQUEST, 'maxBodyBytes' => self::MAX_BODY_BYTES],
         ];
@@ -361,7 +384,7 @@ final class Api
         }
 
         $now = Util::nowMs();
-        $grant = $this->checkCode($code, $now);
+        $grant = $this->auditedCode('pair', $deviceName, $code, $now);
         $existing = $this->repo->deviceById($deviceId);
         if ($existing !== null && self::hasLiveToken($existing, $now)) {
             throw new ApiError(409, 'device_conflict', '這台裝置已經配對；請由管理員先解除配對');
@@ -431,9 +454,79 @@ final class Api
      *
      * @param array<string, mixed>|null $summary
      */
-    private function auditOp(string $deviceId, string $deviceName, string $entity, string $entityId, string $operation, ?array $summary): void
+    private function auditOp(string $deviceId, string $deviceName, string $entity, string $entityId, string $operation, ?array $summary, string $outcome = 'ok'): void
     {
-        $this->repo->addAudit(Util::nowMs(), $deviceId, $deviceName, $entity, $entityId, $operation, $summary === null ? '' : Json::encode($summary));
+        $this->repo->addAudit(Util::nowMs(), $deviceId, $deviceName, $entity, $entityId, $operation, $summary === null ? '' : Json::encode($summary), $outcome);
+    }
+
+    /**
+     * 登入與配對失敗的稽核（1.3.0）：記下原因，不記輸入的內容與來源 IP。任何人都能送出錯誤的配對碼，
+     * 所以所有來源合計每小時最多記 MAX_FAILED_AUDIT 筆（總次數仍可在主機健康看到）。
+     */
+    private function auditFailure(string $operation, string $deviceName, string $reason): void
+    {
+        if ($this->repo->failuresSince(Util::nowMs() - 3600 * 1000) > self::MAX_FAILED_AUDIT) {
+            return;
+        }
+        $this->auditOp('', $deviceName, 'device', '', $operation, ['reason' => $reason], 'failed');
+    }
+
+    /**
+     * 執行配對碼的檢查；失敗時留下稽核紀錄再回報原本的錯誤。
+     *
+     * @return array{role: string, binding: array{driverUuid: string, driverName: string}|null, codeHash: string|null, codeId: string|null}
+     */
+    private function auditedCode(string $operation, string $deviceName, string $code, int $now): array
+    {
+        try {
+            return $this->checkCode($code, $now);
+        } catch (ApiError $e) {
+            if ($e->errorCode === 'invalid_code') {
+                $this->auditFailure($operation, $deviceName, $e->errorCode);
+            }
+            throw $e;
+        }
+    }
+
+    /** @return array{revoked: int} */
+    private function revokeOtherWebSessions(Session $s): array
+    {
+        return $this->db->transaction(function () use ($s): array {
+            $now = Util::nowMs();
+            $me = $this->repo->deviceById($s->deviceId);
+            // 撤銷後至少留下呼叫者這一位管理員
+            $revoked = $me !== null && $me['role'] === 'admin' && self::hasLiveToken($me, $now) ? $this->repo->revokeOtherWebSessions($s->deviceId, $now) : 0;
+            if ($revoked > 0) {
+                $this->auditOp($s->deviceId, $s->deviceName, 'device', $s->deviceId, 'web-revoke-all', ['count' => $revoked]);
+            }
+            return ['revoked' => $revoked];
+        });
+    }
+
+    private function exportAudit(Session $s): Response
+    {
+        $r = HostAdmin::auditCsv($this->repo, $this->req);
+        $this->auditOp($s->deviceId, $s->deviceName, 'audit', '', 'export', ['count' => $r['count'], 'filter' => $r['filter']]);
+        return Response::csv($r['filename'], $r['body']);
+    }
+
+    /**
+     * 執行管理員的操作；被「最後一位管理員」的保護擋下時也留下紀錄（1.3.0；在交易之外寫入，不會跟著回滾）。
+     *
+     * @template T
+     * @param callable(): T $fn
+     * @return T
+     */
+    private function guardLastAdmin(Session $s, string $deviceId, string $operation, callable $fn): mixed
+    {
+        try {
+            return $fn();
+        } catch (ApiError $e) {
+            if ($e->errorCode === 'last_admin') {
+                $this->auditOp($s->deviceId, $s->deviceName, 'device', $deviceId, $operation, ['reason' => 'last_admin'], 'failed');
+            }
+            throw $e;
+        }
     }
 
     private function failCode(int $now): never
@@ -485,7 +578,7 @@ final class Api
         $kind = ($body->remember ?? false) === true ? 'remember' : 'session';
 
         $now = Util::nowMs();
-        $grant = $this->checkCode($code, $now);
+        $grant = $this->auditedCode('web-login', $deviceName, $code, $now);
         if ($grant['role'] !== 'admin') {
             throw new ApiError(403, 'admin_only', '網頁管理只能用「管理員」的配對碼登入');
         }
@@ -692,13 +785,13 @@ final class Api
 
     private function unpairSelf(Session $s): Response
     {
-        $this->db->transaction(function () use ($s): void {
+        $this->guardLastAdmin($s, $s->deviceId, 'unpair', fn () => $this->db->transaction(function () use ($s): void {
             $now = Util::nowMs();
             if ($s->role === 'admin' && $this->repo->countOtherAdmins($s->deviceId, $now) === 0) {
                 throw new ApiError(409, 'last_admin', '最後一位可以使用的管理員不能解除配對');
             }
             $this->repo->revokeDevice($s->deviceId, $now);
-        });
+        }));
         $this->auditOp($s->deviceId, $s->deviceName, 'device', $s->deviceId, 'unpair', ['role' => $s->role, 'web' => $s->web !== null]);
         // 網頁管理登出：同時刪除登入 Cookie
         return $s->web !== null ? new Response(204, null, ['Set-Cookie' => WebSession::clearCookie($this->req)]) : Response::noContent();
@@ -1097,7 +1190,7 @@ final class Api
         if ($id === null) {
             throw ApiError::badRequest('裝置 ID 必須是 UUID');
         }
-        return $this->db->transaction(function () use ($s, $id, $body): array {
+        return $this->guardLastAdmin($s, $id, 'update', fn (): array => $this->db->transaction(function () use ($s, $id, $body): array {
             $d = $this->repo->deviceById($id);
             if ($d === null) {
                 throw new ApiError(404, 'not_found', '找不到這台裝置');
@@ -1135,7 +1228,7 @@ final class Api
                 throw new \RuntimeException('更新後找不到裝置');
             }
             return self::deviceJson($updated);
-        });
+        }));
     }
 
     private function deleteDevice(Session $s, string $rawId): Response
@@ -1144,7 +1237,7 @@ final class Api
         if ($id === null) {
             throw ApiError::badRequest('裝置 ID 必須是 UUID');
         }
-        $this->db->transaction(function () use ($s, $id): void {
+        $this->guardLastAdmin($s, $id, 'revoke', fn () => $this->db->transaction(function () use ($s, $id): void {
             $d = $this->repo->deviceById($id);
             if ($d === null) {
                 throw new ApiError(404, 'not_found', '找不到這台裝置');
@@ -1156,7 +1249,7 @@ final class Api
                 $this->repo->revokeDevice($id, Util::nowMs());
                 $this->auditOp($s->deviceId, $s->deviceName, 'device', $id, 'revoke', ['name' => $d['name'], 'role' => $d['role'], 'platform' => $d['platform']]);
             }
-        });
+        }));
         return Response::noContent();
     }
 
@@ -1342,20 +1435,8 @@ final class Api
         $limit = Util::intParam($this->req, 'limit', 100, 1, 500);
         $beforeRaw = $this->req->query('before');
         $before = $beforeRaw === null || $beforeRaw === '' ? null : Util::intParam($this->req, 'before', 0, 0, Util::MAX_SAFE_INTEGER);
-        $rows = $this->repo->listAudit($before, $limit);
-        $entries = [];
-        foreach ($rows as $r) {
-            $entries[] = [
-                'id' => (int) $r['id'],
-                'at' => (int) $r['at'],
-                'deviceId' => (string) $r['device_id'],
-                'deviceName' => (string) $r['device_name'],
-                'entity' => (string) $r['entity'],
-                'entityId' => (string) $r['entity_id'],
-                'operation' => (string) $r['operation'],
-                'summary' => (string) $r['summary'],
-            ];
-        }
+        $rows = $this->repo->listAudit(HostAdmin::auditFilter($this->req), $before, $limit);
+        $entries = array_map(HostAdmin::auditJson(...), $rows);
         return ['entries' => $entries, 'next' => count($rows) === $limit ? (int) $rows[count($rows) - 1]['id'] : null];
     }
 }

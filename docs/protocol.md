@@ -281,7 +281,7 @@ App 可以在每個請求帶 `X-FleetDispatch-Client: app/<版本>[+<build>][; <
 | `GET /admin/pairing-codes` | 尚未使用、未過期的配對碼 `{ "codes": [ { "id", "label", "role", "driverBinding", "createdAt", "expiresAt" } ] }` |
 | `DELETE /admin/pairing-codes/{id}` | 刪除 → `204` |
 | `PATCH /admin/server` | `{ "name" }`（1–100 字元）→ `Info`（§9） |
-| `GET /admin/audit?before=<id>&limit=<筆數>` | 稽核紀錄，新的在前：`{ "entries": [ { "id", "at", "deviceId", "deviceName", "entity", "entityId", "operation", "summary" } ], "next": <id 或 null> }`；`limit` 預設 100、最多 500。1.2.0 起也記錄配對、網頁登入、角色與綁定、解除配對、配對碼、主機名稱（`entity` 是 `device`、`pairingCode`、`server`；[`audit-history.md`](audit-history.md) §3） |
+| `GET /admin/audit?before=<id>&limit=<筆數>` | 稽核紀錄，新的在前：`{ "entries": [ { "id", "at", "deviceId", "deviceName", "entity", "entityId", "operation", "outcome", "summary" } ], "next": <id 或 null> }`；`limit` 預設 100、最多 500。1.2.0 起也記錄配對、網頁登入、角色與綁定、解除配對、配對碼、主機名稱（`entity` 是 `device`、`pairingCode`、`server`；[`audit-history.md`](audit-history.md) §3）。1.3.0 起可以篩選、有 `outcome`，也記錄失敗的登入（§7.11） |
 | `GET /admin/history` | 修改前後歷史（§7.1，1.2.0） |
 | `GET /admin/schema` | 網頁管理的資料規格（§7.2，1.2.0） |
 | `GET /admin/records`、`GET /admin/records/{entity}/{id}` | 資料清單與詳情（§7.3、§7.4，1.2.0） |
@@ -290,6 +290,8 @@ App 可以在每個請求帶 `X-FleetDispatch-Client: app/<版本>[+<build>][; <
 | `POST /admin/requests/{id}/approve`、`…/reject` | 用車申請的核准、退回（§7.7，1.2.0） |
 | `GET /admin/reports/summary`、`GET /admin/reports/export` | 報表的期間摘要與 CSV 匯出（§7.8，1.2.0） |
 | `GET /admin/health` | 主機健康（§7.9，1.3.0） |
+| `GET /admin/web-sessions`、`DELETE /admin/web-sessions/{deviceId}`、`POST /admin/web-sessions/revoke-others` | 網頁工作階段（§7.10，1.3.0） |
+| `GET /admin/audit/export` | 稽核紀錄的 CSV（§7.11，1.3.0） |
 
 `Device`：`{ "deviceId", "name", "platform", "role", "driverBinding", "pairedAt", "lastSeenAt", "tokenExpiresAt", "revokedAt", "webSession", "sessionUntil" }`
 （時間為毫秒，沒有時 `null`）。`webSession`（1.2.0）：網頁管理以 Cookie 登入時是 `session`（不記住）或 `remember`（記住這個瀏覽器），
@@ -459,6 +461,28 @@ App 的資料格式中，巡檢、工單與車趟之間沒有直接的關聯欄�
   `no-app-admin`（只有網頁是管理員）、`admin-expiring`（所有管理員的登入都在 3 天內到期）、`unsupported-clients`、`failed-logins`（24 小時內 10 次以上）；
   `conflicts`、`rejected-events`、`orphan-records`（車牌找不到車輛的紀錄）、`stale-devices`。用戶端遇到不認得的 `code` 時照 `severity` 顯示。
 
+### 7.10 網頁工作階段（1.3.0）
+
+目前有效的網頁管理登入。App 的配對不在這組端點裡，也不會被它們撤銷。
+
+- `GET /admin/web-sessions` → `{ "sessions": [ { "deviceId", "name", "role", "kind", "current", "signedInAt", "lastSeenAt", "expiresAt", "sessionUntil" } ] }`，
+  最近使用的在前。`kind`：`remember`、`session`（§13.1）、`legacy`（1.1 存在瀏覽器的權杖，`sessionUntil` 是 `null`）；`current`：就是送出這個請求的登入（以 App 查詢時都是 `false`）。
+- `DELETE /admin/web-sessions/{deviceId}` → `204`，那個瀏覽器的下一個請求就是 `401`。不是有效的網頁登入（App 的配對、已登出、不存在）回 `404`；
+  自己這一個回 `409 current_session`（請用 `POST /unpair` 登出）。
+- `POST /admin/web-sessions/revoke-others`（沒有本體）→ `{ "revoked": 2 }`：撤銷自己以外的全部網頁登入；以 App 管理員呼叫時是全部。
+  與「呼叫者仍是可以使用的管理員」的檢查是同一個不可分割的操作。
+
+### 7.11 操作稽核的篩選與匯出（1.3.0）
+
+`GET /admin/audit` 的參數都可省略、可以組合：`from`、`to`（毫秒，`from <= at < to`）、`deviceId`（操作者）、`entity`、`id`（資料 ID）、`operation`、
+`outcome`（`ok`、`failed`），加上原本的 `before`、`limit`。格式不對時 `400 invalid_request`。
+
+- `outcome`：`failed` 是沒有成功的管理操作，`summary` 的 `reason` 是原因：`invalid_code`（登入或配對的碼錯誤；`deviceId`、`entityId` 是空字串，`deviceName` 是對方自己填的名稱）、
+  `last_admin`（被「最後一位可以使用的管理員」擋下）。不記輸入的碼與來源 IP。登入與配對失敗所有來源合計每小時約記 20 筆，避免大量嘗試塞滿紀錄
+  （完整的次數見 `GET /admin/health` 的 `failedLogins24h`）。資料的修改沒有套用時在修改前後歷史（§7.1）。
+- `GET /admin/audit/export?tz=<IANA 時區，預設 UTC>&…`：條件與查詢相同，回應是 CSV（UTF-8＋BOM、CRLF、防公式注入），新的在前。摘要只列車牌、名稱、狀態、角色、原因等欄位，
+  不含行程、地點、備註與位置。超過 20,000 筆時 `400 too_many_rows`（不產生不完整的檔案）。每次匯出在稽核紀錄留下一筆 `audit`／`export`（筆數與條件）。
+
 ## 8. 即時位置
 
 - `POST /api/v1/locations`（admin、driver）：`{ "tripUUID", "latitude", "longitude", "timestamp"（Apple 秒）, "speed"?, "course"? }` → `204`。
@@ -476,12 +500,12 @@ App 的資料格式中，巡檢、工單與車趟之間沒有直接的關聯欄�
   "product": "FleetDispatch Server", "apiVersion": 1, "serverVersion": "1.0.0", "variant": "docker",
   "serverId": "UUID", "name": "優良運輸", "time": 1793616000000,
   "setupRequired": false, "setupConfigured": true,
-  "features": ["liveLocations", "audit", "idempotency", "revision", "history", "webSession", "clientInfo", "health"], "schemaVersion": 4,
+  "features": ["liveLocations", "audit", "idempotency", "revision", "history", "webSession", "clientInfo", "health", "webSessions", "auditFilter"], "schemaVersion": 4,
   "limits": { "maxEventsPerRequest": 500, "maxBodyBytes": 5242880 }
 }
 ```
 
-- `features`（1.2.0 新增 `idempotency`、`revision`、`history`、`webSession`；1.3.0 新增 `clientInfo`、`health`）：用戶端只在主機宣告時使用對應的能力。`schemaVersion`：資料表版本（1.2.0 是 3、1.3.0 是 4）。
+- `features`（1.2.0 新增 `idempotency`、`revision`、`history`、`webSession`；1.3.0 新增 `clientInfo`、`health`、`webSessions`、`auditFilter`）：用戶端只在主機宣告時使用對應的能力。`schemaVersion`：資料表版本（1.2.0 是 3、1.3.0 是 4）。
 
 - `variant`：`cloudflare`、`php`、`docker`。
 - `setupRequired`：沒有可以使用的管理員（§3.1；下一次配對要用設定碼）。`setupConfigured`：部署時有設定設定碼。

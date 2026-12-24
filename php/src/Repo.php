@@ -196,6 +196,19 @@ final class Repo
         $this->db->run('UPDATE fd_devices SET revoked_at = ?, token_hash = NULL WHERE device_id = ? AND revoked_at IS NULL', [$now, $id]);
     }
 
+    /**
+     * 撤銷其他的網頁登入（1.3.0，platform 是 web；App 的配對不受影響）。在寫入交易中、確認呼叫者仍是可以使用的管理員之後呼叫。
+     * 回傳撤銷的數量。
+     */
+    public function revokeOtherWebSessions(string $callerId, int $now): int
+    {
+        return $this->db->run(
+            "UPDATE fd_devices SET revoked_at = ?, token_hash = NULL
+               WHERE platform = 'web' AND device_id != ? AND revoked_at IS NULL AND token_hash IS NOT NULL AND token_expires_at > ?",
+            [$now, $callerId, $now],
+        );
+    }
+
     /** @param array{driverUuid: string, driverName: string}|null $binding */
     public function updateDevice(string $id, string $role, ?array $binding): void
     {
@@ -685,22 +698,38 @@ final class Repo
 
     // ───────── 稽核紀錄 ─────────
 
-    public function addAudit(int $at, string $deviceId, string $deviceName, string $entity, string $entityId, string $operation, string $summary): void
+    public function addAudit(int $at, string $deviceId, string $deviceName, string $entity, string $entityId, string $operation, string $summary, string $outcome = 'ok'): void
     {
         $this->db->run(
-            'INSERT INTO fd_audit (at, device_id, device_name, entity, entity_id, operation, summary) VALUES (?, ?, ?, ?, ?, ?, ?)',
-            [$at, $deviceId, $deviceName, $entity, $entityId, $operation, $summary],
+            'INSERT INTO fd_audit (at, device_id, device_name, entity, entity_id, operation, summary, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            [$at, $deviceId, $deviceName, $entity, $entityId, $operation, $summary, $outcome],
         );
     }
 
-    /** @return list<array<string, mixed>> 新的在前 */
-    public function listAudit(?int $before, int $limit): array
+    /**
+     * 新的在前；$before 是上一頁最後一筆的 id。
+     *
+     * @param array{from: int|null, to: int|null, deviceId: string|null, entityId: string|null, entity: string|null, operation: string|null, outcome: string|null} $f
+     * @return list<array<string, mixed>>
+     */
+    public function listAudit(array $f, ?int $before, int $limit): array
     {
-        $columns = 'id, at, device_id, device_name, entity, entity_id, operation, summary';
-        if ($before === null) {
-            return $this->db->all("SELECT {$columns} FROM fd_audit ORDER BY id DESC LIMIT ?", [$limit]);
+        $where = [];
+        $params = [];
+        foreach ([
+            'id < ?' => $before, 'at >= ?' => $f['from'], 'at < ?' => $f['to'], 'device_id = ?' => $f['deviceId'], 'entity = ?' => $f['entity'],
+            'entity_id = ?' => $f['entityId'], 'operation = ?' => $f['operation'], 'outcome = ?' => $f['outcome'],
+        ] as $sql => $v) {
+            if ($v !== null) {
+                $where[] = $sql;
+                $params[] = $v;
+            }
         }
-        return $this->db->all("SELECT {$columns} FROM fd_audit WHERE id < ? ORDER BY id DESC LIMIT ?", [$before, $limit]);
+        return $this->db->all(
+            'SELECT id, at, device_id, device_name, entity, entity_id, operation, summary, outcome FROM fd_audit '
+                . ($where === [] ? '' : 'WHERE ' . implode(' AND ', $where)) . ' ORDER BY id DESC LIMIT ?',
+            [...$params, $limit],
+        );
     }
 
     // ───────── 即時位置 ─────────

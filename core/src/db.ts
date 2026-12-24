@@ -155,6 +155,19 @@ export interface AuditRow {
   entity_id: string;
   operation: string;
   summary: string;
+  /** 操作的結果（1.3.0）：`ok`、`failed`。 */
+  outcome: string;
+}
+
+/** 稽核紀錄的篩選（1.3.0）；null 表示不限。 */
+export interface AuditFilter {
+  from: number | null;
+  to: number | null;
+  deviceId: string | null;
+  entity: string | null;
+  entityId: string | null;
+  operation: string | null;
+  outcome: string | null;
 }
 
 export interface LocationRow {
@@ -528,6 +541,20 @@ export class Repo {
       [now, id, now, id],
     );
     return r.changes > 0;
+  }
+
+  /**
+   * 撤銷其他的網頁登入（1.3.0，`platform` 是 `web`；App 的配對不受影響）：同一句 SQL 確認呼叫者仍是可以使用的管理員，
+   * 撤銷後至少留下呼叫者這一位。回傳撤銷的數量。
+   */
+  async revokeOtherWebSessions(callerId: string, now: number): Promise<number> {
+    const r = await this.db.run(
+      `UPDATE fd_devices SET revoked_at = ?, token_hash = NULL
+         WHERE platform = 'web' AND device_id != ? AND revoked_at IS NULL AND token_hash IS NOT NULL AND token_expires_at > ?
+           AND EXISTS (SELECT 1 FROM fd_devices c WHERE c.device_id = ? AND c.role = 'admin' AND c.revoked_at IS NULL AND c.token_hash IS NOT NULL AND c.token_expires_at > ?)`,
+      [now, callerId, now, callerId, now],
+    );
+    return r.changes;
   }
 
   /** 改角色或綁定；把管理員改成非管理員、而沒有其他可以使用的管理員時不寫入（回傳 false）。 */
@@ -1037,16 +1064,31 @@ export class Repo {
 
   // ───────── 稽核紀錄 ─────────
 
-  async addAudit(row: Omit<AuditRow, 'id'>): Promise<void> {
+  async addAudit(row: Omit<AuditRow, 'id' | 'outcome'> & { outcome?: 'ok' | 'failed' }): Promise<void> {
     await this.db.run(
-      `INSERT INTO fd_audit (at, device_id, device_name, entity, entity_id, operation, summary) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [row.at, row.device_id, row.device_name, row.entity, row.entity_id, row.operation, row.summary],
+      `INSERT INTO fd_audit (at, device_id, device_name, entity, entity_id, operation, summary, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [row.at, row.device_id, row.device_name, row.entity, row.entity_id, row.operation, row.summary, row.outcome ?? 'ok'],
     );
   }
 
-  async listAudit(before: number | null, limit: number): Promise<AuditRow[]> {
-    if (before === null) return this.db.all<AuditRow>(`SELECT * FROM fd_audit ORDER BY id DESC LIMIT ?`, [limit]);
-    return this.db.all<AuditRow>(`SELECT * FROM fd_audit WHERE id < ? ORDER BY id DESC LIMIT ?`, [before, limit]);
+  /** 新的在前；`before` 是上一頁最後一筆的 id。 */
+  async listAudit(f: AuditFilter, before: number | null, limit: number): Promise<AuditRow[]> {
+    const where: string[] = [];
+    const params: unknown[] = [];
+    const add = (sql: string, v: unknown) => {
+      if (v === null) return;
+      where.push(sql);
+      params.push(v);
+    };
+    add('id < ?', before);
+    add('at >= ?', f.from);
+    add('at < ?', f.to);
+    add('device_id = ?', f.deviceId);
+    add('entity = ?', f.entity);
+    add('entity_id = ?', f.entityId);
+    add('operation = ?', f.operation);
+    add('outcome = ?', f.outcome);
+    return this.db.all<AuditRow>(`SELECT * FROM fd_audit ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT ?`, [...params, limit]);
   }
 
   // ───────── 即時位置 ─────────
