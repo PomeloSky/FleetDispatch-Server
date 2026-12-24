@@ -8,3 +8,7 @@ php/config.php
 php/data/
 .DS_Store
 admin-ui-shots/
+# 備份與設定碼（docs/deployment-security.md §4）
+*-backup.sql
+fleetdispatch-backups/
+setup-token.txt

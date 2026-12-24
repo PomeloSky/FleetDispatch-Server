@@ -57,6 +57,8 @@
 | `pairingCode` | `create` | 配對碼 ID | `role`、`driverBinding`、`label`、`expiresAt` |
 | `pairingCode` | `delete` | 配對碼 ID | （空） |
 | `server` | `rename` | 主機 ID | `from`、`to`（名稱有變才記錄） |
+| `server` | `upgrade`（1.3.0，升級到 1.3.0 以後的資料表） | 空白 | `from`、`to`（資料表版本） |
+| `server` | `backup`、`restore`、`reset-admins`（1.3.0，Docker 的維護指令；操作者是「主機的維護指令」） | 空白 | `file`；撤銷管理員是 `count`、`codes`（刪除的配對碼） |
 
 1.3.0 起另有：
 

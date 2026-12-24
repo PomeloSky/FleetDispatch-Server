@@ -78,9 +78,18 @@ const trustedHops = Math.max(0, Math.floor(Number(process.env.FD_TRUST_PROXY ?? 
 
 mkdirSync(dataDir, { recursive: true });
 
-/** 設定碼：環境變數 FD_SETUP_TOKEN；沒有時產生一組存在資料夾（不寫進日誌）。 */
+/** 設定碼：環境變數 FD_SETUP_TOKEN，或 FD_SETUP_TOKEN_FILE 指定的檔案（例如 Docker secrets）；都沒有時產生一組存在資料夾（不寫進日誌）。 */
 function setupToken(): string {
-  const env = process.env.FD_SETUP_TOKEN?.trim();
+  let env = process.env.FD_SETUP_TOKEN?.trim();
+  const secret = process.env.FD_SETUP_TOKEN_FILE?.trim();
+  if (!env && secret) {
+    try {
+      env = readFileSync(secret, 'utf8').trim();
+    } catch {
+      console.error(`讀不到 FD_SETUP_TOKEN_FILE 指定的檔案：${secret}`);
+      process.exit(1);
+    }
+  }
   if (env) {
     if (env.length < 16) {
       console.error('FD_SETUP_TOKEN 至少要 16 個字元。');
@@ -109,6 +118,8 @@ const config: ServerConfig = {
   adminPath: admin.path,
   historyRetentionDays: retention.days,
   totpDisabled: isOn(process.env.FD_TOTP_DISABLED),
+  requireHttps: isOn(process.env.FD_REQUIRE_HTTPS),
+  trustedProxies: trustedHops,
 };
 const dbFile = join(dataDir, 'fleetdispatch.sqlite');
 const db = new NodeSqliteDb(dbFile);
@@ -205,7 +216,7 @@ server.requestTimeout = 60_000;
 server.listen(port, host, () => {
   console.log(`FleetDispatch Server ${SERVER_VERSION}（Docker）在 http://${host}:${port}，資料：${dataDir}`);
   console.log(config.adminPath ? `網頁管理：<主機網址>${config.adminPath}（首頁是 App 介紹）` : '網頁管理已關閉（FD_ADMIN_PATH）。');
-  if (!process.env.FD_SETUP_TOKEN) {
+  if (!process.env.FD_SETUP_TOKEN && !process.env.FD_SETUP_TOKEN_FILE) {
     console.log(`沒有設定 FD_SETUP_TOKEN：第一次設定用的設定碼已存在 ${join(dataDir, 'setup-token.txt')}（docker compose exec 後以 cat 查看）。`);
   }
 });

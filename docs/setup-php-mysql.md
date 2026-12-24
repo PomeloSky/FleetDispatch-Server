@@ -72,7 +72,7 @@ php/
 
 ## 4. 建立資料庫
 
-建立一個空的資料庫，以及只能存取它的使用者（給予這個資料庫的全部權限）。名稱與密碼請記下來，第 5 節會用到。
+建立一個空的資料庫，以及只能存取它的使用者（只給這個資料庫的權限）。名稱與密碼請記下來，第 5 節會用到。
 
 - **cPanel**：**MySQL® Database Wizard**：建立資料庫 → 建立使用者（用產生器產生強密碼）→ 勾選 **ALL PRIVILEGES**。
   cPanel 會在名稱前面加上帳號，例如資料庫 `帳號_fleet`、使用者 `帳號_fleet`。
@@ -83,7 +83,8 @@ php/
   ```sql
   CREATE DATABASE fleetdispatch CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
   CREATE USER 'fleetdispatch'@'localhost' IDENTIFIED BY '換成一組強密碼';
-  GRANT ALL PRIVILEGES ON fleetdispatch.* TO 'fleetdispatch'@'localhost';
+  -- 主機需要的最小權限（docs/deployment-security.md §3）
+  GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX ON fleetdispatch.* TO 'fleetdispatch'@'localhost';
   FLUSH PRIVILEGES;
   ```
 
@@ -339,8 +340,9 @@ sqlite3 /home/帳號/fleetdispatch/data/fleetdispatch.sqlite \
 
 ## 12. 更新主機程式
 
-1. 先備份（第 11 節）。
-2. 下載新版本，覆蓋 `src/`、`schema/`、`web/`、`vendor/`，以及網站根目錄的 `index.php`、`.htaccess`（方法 B 是你複製到 `public_html` 的那兩個檔案）。
+1. 先備份（第 11 節）。有命令列（或控制台的排程工作）時，先把新版本放在另一個資料夾執行升級預檢：
+   `php <新版本>/bin/upgrade-check.php <目前的>/config.php`（只讀取；[`migration.md`](migration.md)）。
+2. 下載新版本，覆蓋 `src/`、`schema/`、`web/`、`vendor/`、`bin/`，以及網站根目錄的 `index.php`、`.htaccess`（方法 B 是你複製到 `public_html` 的那兩個檔案）。
    **保留** `config.php` 與 `data/`（SQLite）。如果改過 `index.php` 開頭的 `$fdAppDir`，更新後要再改一次。
 3. 打開 `https://fleet.example.com/api/v1/info`，確認 `serverVersion` 是新的版本。
 

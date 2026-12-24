@@ -53,7 +53,8 @@ final class Db
     ) {
     }
 
-    public static function connect(Config $config): self
+    /** $readOnly：升級預檢用，不建立檔案、不切換模式，資料庫也拒絕寫入。 */
+    public static function connect(Config $config, bool $readOnly = false): self
     {
         $options = [
             \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
@@ -67,6 +68,16 @@ final class Db
             throw new SetupError("PHP 沒有啟用 {$driver} 擴充功能（請在主機的 PHP 設定中啟用）");
         }
         try {
+            if ($sqlite && $readOnly) {
+                $file = substr($dsn, strlen('sqlite:'));
+                $options[\PDO::ATTR_TIMEOUT] = 5;
+                // 還沒有資料庫（新安裝）：以空白的記憶體資料庫檢查，不建立檔案
+                $exists = is_file($file);
+                if ($exists) {
+                    $options[\PDO::SQLITE_ATTR_OPEN_FLAGS] = \PDO::SQLITE_OPEN_READONLY;
+                }
+                return new self('sqlite', new \PDO($exists ? $dsn : 'sqlite::memory:', null, null, $options), $file);
+            }
             if ($sqlite) {
                 self::prepareSqliteDir(substr($dsn, strlen('sqlite:')));
                 $options[\PDO::ATTR_TIMEOUT] = 5;
@@ -92,6 +103,9 @@ final class Db
             $pdo = new \PDO($dsn, $config->dbUser, $config->dbPassword, $options);
             // 嚴格模式（資料過長時報錯而不是截斷）；沒有 InnoDB 時建表失敗，而不是改用不支援交易的引擎。
             $pdo->exec("SET SESSION sql_mode = 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION'");
+            if ($readOnly) {
+                $pdo->exec('SET SESSION TRANSACTION READ ONLY');
+            }
             return new self('mysql', $pdo);
         } catch (\PDOException $e) {
             // PDO 的錯誤訊息可能含主機名稱與帳號，只寫進日誌，不回給用戶端。
@@ -330,11 +344,16 @@ final class Db
         try {
             $v = $this->value("SELECT v FROM fd_meta WHERE k = 'schema'");
             $current = $v === null ? null : (int) $v;
-            if ($current !== null && $current >= self::SCHEMA_VERSION) {
+            if ($current === self::SCHEMA_VERSION) {
                 return;
             }
         } catch (\PDOException) {
             // 資料表還不存在：往下建立。
+        }
+        if ($current !== null && $current > self::SCHEMA_VERSION) {
+            // 較新的程式建立的資料庫：不執行，避免以舊的規則寫入（docs/migration.md「降版」）
+            throw new SetupError('資料庫是較新版本的程式建立的（資料表版本 ' . $current . '，這個程式最多支援 ' . self::SCHEMA_VERSION
+                . '）；請使用較新的程式，或還原升級前的備份');
         }
         if ($current !== null) {
             $this->migrate($schemaDir);
@@ -445,7 +464,7 @@ final class Db
     private function migrateSteps(string $schemaDir): void
     {
         // 在鎖內重新讀取：另一個請求可能已經完成
-        $v = $this->schemaVersion();
+        $from = $v = $this->schemaVersion();
         if ($v < 2) {
             if (!$this->hasColumn('fd_records', 'revision')) {
                 $this->pdo->exec($this->driver === 'sqlite'
@@ -499,6 +518,10 @@ final class Db
             } elseif (!$this->hasIndex('fd_audit', 'fd_audit_at')) {
                 $this->pdo->exec('ALTER TABLE fd_audit ADD KEY fd_audit_at (at)');
             }
+            $this->run(
+                "INSERT INTO fd_audit (at, device_id, device_name, entity, entity_id, operation, summary, outcome) VALUES (?, '', '主機', 'server', '', 'upgrade', ?, 'ok')",
+                [Util::nowMs(), json_encode(['from' => $from, 'to' => self::SCHEMA_VERSION])],
+            );
             $this->run("UPDATE fd_meta SET v = '4' WHERE k = 'schema'");
             error_log('[fleetdispatch-server] 資料表已由版本 ' . $v . ' 升級到 4');
         }
@@ -521,6 +544,85 @@ final class Db
         }
     }
 
+    /** 升級預檢：上一次升級到一半（版本還沒更新，但已經有新版本的欄位或資料表）。 */
+    public function hasPartialUpgrade(int $version): bool
+    {
+        if ($version < 2 && $this->hasTable(self::V2_TABLES[0])) {
+            return true;
+        }
+        foreach (self::V4_TABLES as $table) {
+            if ($this->hasTable($table)) {
+                return true;
+            }
+        }
+        foreach (self::V4_COLUMNS as [$table, $column]) {
+            if ($this->hasColumn($table, $column)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 升級預檢的環境項目：備份方式與空間、資料庫的版本與權限。只讀取。
+     *
+     * @return list<array{0: string, 1: string, 2: string}>
+     */
+    public function upgradeEnvironment(bool $pending): array
+    {
+        $items = [];
+        if ($this->driver === 'sqlite') {
+            $file = $this->sqliteFile();
+            if ($file === null || !is_file($file)) {
+                return $items;
+            }
+            if (!is_writable($file) || !is_writable(dirname($file))) {
+                $items[] = ['data-not-writable', 'error', '資料庫檔案或它的資料夾不能寫入：升級前的備份與資料庫都需要寫入。'];
+            }
+            $size = (int) filesize($file);
+            $free = function_exists('disk_free_space') ? @disk_free_space(dirname($file)) : false;
+            if ($pending && $free !== false && $free < $size * 2) {
+                $items[] = ['disk-space', 'error', sprintf('可用空間不足：升級前的備份需要約 %d MB，目前剩 %d MB。', (int) ceil($size / 1048576), (int) floor($free / 1048576))];
+            }
+            if ($pending) {
+                $items[] = ['backup-automatic', 'info', '啟動新版本時會先自動備份在資料庫的資料夾；仍建議另外保存一份。'];
+            }
+            return $items;
+        }
+        $version = (string) $this->value('SELECT VERSION()');
+        $maria = stripos($version, 'mariadb') !== false;
+        $number = (string) preg_replace('/^(?:5\.5\.5-)?([0-9.]+).*$/s', '$1', $version);
+        if (version_compare($number, $maria ? '10.6' : '8.0', '<')) {
+            $items[] = ['database-version', 'warning', ($maria ? 'MariaDB ' : 'MySQL ') . $number . ' 比建議的版本舊（MySQL 8.0 或 MariaDB 10.6 以上）。'];
+        }
+        if ($pending) {
+            $items[] = ['backup-manual', 'warning', 'MySQL／MariaDB 不會自動備份：升級前請先以 mysqldump 或主機商的功能備份。'];
+            if (!$this->canAlter()) {
+                $items[] = ['missing-privileges', 'warning', '看不到這個帳號有 CREATE、ALTER、INDEX 權限：升級期間請先加上，或依 docs/migration.md 手動匯入。'];
+            }
+        }
+        return $items;
+    }
+
+    /** 帳號對目前的資料庫有沒有升級需要的權限（SHOW GRANTS；以角色授權時可能看不到）。 */
+    private function canAlter(): bool
+    {
+        $granted = [];
+        $name = (string) $this->value('SELECT DATABASE()');
+        foreach ($this->all('SHOW GRANTS') as $row) {
+            if (preg_match('/^GRANT (.+?) ON (`(?:[^`]|``)*`|\*)\.\*/', (string) reset($row), $m) !== 1) {
+                continue;
+            }
+            // 資料庫名稱可以用 _ 與 % 萬用字元，並以反斜線跳脫
+            $pattern = '/^' . preg_replace_callback('/\\\\(.)|([%_])|(.)/su', static fn (array $x): string => ($x[1] ?? '') !== '' ? preg_quote($x[1], '/')
+                : (($x[2] ?? '') !== '' ? ($x[2] === '%' ? '.*' : '.') : preg_quote($x[3], '/')), str_replace('``', '`', trim($m[2], '`'))) . '\z/su';
+            if ($m[2] === '*' || preg_match($pattern, $name) === 1) {
+                $granted = array_merge($granted, array_map('trim', explode(',', $m[1])));
+            }
+        }
+        return in_array('ALL PRIVILEGES', $granted, true) || array_diff(['CREATE', 'ALTER', 'INDEX'], $granted) === [];
+    }
+
     private function hasIndex(string $table, string $index): bool
     {
         return (int) $this->value(
@@ -529,7 +631,7 @@ final class Db
         ) > 0;
     }
 
-    private function hasTable(string $table): bool
+    public function hasTable(string $table): bool
     {
         try {
             $this->pdo->query("SELECT 1 FROM {$table} WHERE 1 = 0");

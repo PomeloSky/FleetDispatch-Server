@@ -14,17 +14,17 @@
 | E04 | PASS | `/admin/totp…`、主機設定 › 兩步驟驗證，說明 [`../two-step.md`](../two-step.md)。套件 otpauth 9.6.0、spomky-labs/otphp 11.6.0、qrcode-generator 2.0.4（`npm audit`、`composer audit` 沒有已知問題）。測試：啟用確認、恢復碼、停用、重放、次數、並行嘗試、逾時、救援、舊用戶端。待獨立審查；以實體手機掃描 QR Code：NOT RUN |
 | E05 | PASS | `/admin/web-sessions`、主機設定 › 網頁登入。測試含 App 配對不受影響、CSRF、撤銷後立即 401、瀏覽器實測。待獨立審查 |
 | E06 | PASS | `/admin/audit` 的篩選與 `outcome`、`/admin/audit/export`、稽核紀錄頁的篩選與匯出。待獨立審查 |
-| E09 | TODO | 已有自動遷移與遷移前備份；缺預檢，資料庫版本比程式新時也沒有拒絕 |
+| E09 | PASS | 三種部署的升級預檢（只讀取）；資料庫比程式新時拒絕執行（[`../migration.md`](../migration.md)）。測試 `deployment-local.test.mjs`、`migration-d1.test.mjs`。待獨立審查 |
 | E11 | TODO | |
 | ZT01 | PASS | 到期、閒置、撤銷、降級、改綁定都在下一個請求生效；權杖只存雜湊；重新配對產生新的身分。測試 `authorization-suite.mjs`、`web-session-suite.mjs`、`web-session-local.test.mjs`。待獨立審查 |
 | ZT02 | PASS | 裝置 ID 不能當作身分證明（逐一端點測試）；裝置的狀態、版本與活動見 E02、E05；撤銷裝置時它建立的配對碼一併失效。待獨立審查 |
 | ZT03 | PASS | 與 E04 同一批；敏感操作 15 分鐘內要驗證過。Passkey 只做評估（[`../two-step.md`](../two-step.md) §8）。待獨立審查 |
 | ZT04 | PASS | 35 組端點與方法的角色、物件與欄位規則（[`../authorization.md`](../authorization.md)）；預設拒絕的路由表；`routes.test.mjs` 檢查三邊一致；`authorization-suite.mjs` 逐一負向測試。待獨立審查 |
-| ZT07 | TODO | |
-| ZT10 | DOING | 登入、配對、撤銷、權限變更、匯出、檢視個資、被拒絕的請求都有紀錄；備份與還原的紀錄未做 |
-| ZT13 | TODO | |
+| ZT07 | PASS | 主機健康的連線與反向代理提醒、可選的只接受 HTTPS；內部網路不視為已授權（[`../deployment-security.md`](../deployment-security.md) §1–§2）。待獨立審查 |
+| ZT10 | PASS | 登入、配對、撤銷、權限變更、匯出、檢視個資、被拒絕的請求、升級、Docker 的備份與還原都有紀錄。`mysqldump` 與 `wrangler d1 export` 在主機之外執行，主機無法記錄（文件已說明）。待獨立審查 |
+| ZT13 | PASS | 容器唯讀、無 capabilities、不能提升權限；MySQL 以最小權限執行整套測試；設定碼的檔案；CI 只有讀取權限（[`../deployment-security.md`](../deployment-security.md) §3–§4）。待獨立審查 |
 
-**下一步**：ZT07、ZT13（部署設定）、E09（升級預檢）、E11（手機版）。測試指令：`scripts/test-local.sh quick`、`scripts/check-ui.sh`。
+**下一步**：E11（手機版）、獨立審查、收尾。測試指令：`scripts/test-local.sh quick`、`scripts/check-ui.sh`。
 
 ## 環境
 
@@ -52,6 +52,7 @@ Node 24.24.0、npm ci（package-lock.json）、Docker 29.10.2、Playwright 1.63.
 | 2026-12-25 | ZT04 授權清單與負向測試 | node 77、cloudflare 70、php-sqlite 85、php-mysql 8.4／MariaDB 10.6 82、php-mysql 8.1／MySQL 8.0 82，0 失敗；瀏覽器 53＋18 項通過 |
 | 2026-12-25 | 升級時的並行請求、裝置活動寫入失敗、稽核摘要比對 | node 79、cloudflare 70、php-sqlite 87、php-mysql 8.4／MariaDB 10.6 83、php-mysql 8.1／MySQL 8.0 83，0 失敗 |
 | 2026-12-25 | E04、ZT03 | node 85、cloudflare 75、php-sqlite 94、php-mysql 8.4／MariaDB 10.6 88、php-mysql 8.1／MySQL 8.0 88，0 失敗；瀏覽器 53＋18＋23 項通過 |
+| 2026-12-25 | E09、ZT07、ZT10、ZT13 | node 91、cloudflare 76、php-sqlite 98、php-mysql 8.4／MariaDB 10.6 92、php-mysql 8.1／MySQL 8.0 92，0 失敗（MySQL、MariaDB 以文件的最小權限執行）；Docker 映像檔建置、以 `compose.yaml` 的限制啟動、備份與預檢；Caddy 範例以本機憑證經 HTTPS 連線、HTTP 被拒絕 |
 
 基準與 P0-09 的本機測試是以 Node 22.24.0 執行主機與測試程式（之後 `scripts/test-local.sh` 會檢查，低於 24 就停止）；同一份程式在 Actions 51620637212 以 Node 24 跑過，五種組合全部通過。
 

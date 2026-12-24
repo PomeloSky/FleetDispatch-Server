@@ -25,6 +25,8 @@ final class Config
         public readonly int $historyRetentionDays = 0,
         /** 暫時不要求兩步驟驗證（1.3.0）：驗證器與恢復碼都遺失時，由管理部署設定的人開啟（docs/two-step.md §5）。 */
         public readonly bool $totpDisabled = false,
+        /** 只接受 HTTPS 的 API 請求（1.3.0，docs/deployment-security.md §1）；預設關閉。 */
+        public readonly bool $requireHttps = false,
     ) {
     }
 
@@ -91,6 +93,7 @@ final class Config
             $adminPath,
             $retention,
             ($data['totp_disabled'] ?? false) === true,
+            ($data['require_https'] ?? false) === true,
         );
     }
 

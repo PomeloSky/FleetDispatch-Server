@@ -40,7 +40,12 @@ export function webExpiry(kind: WebSessionKind, now: number, until: number): num
   return Math.min(now + WEB_SESSION_LIFETIME[kind].idleMs, until);
 }
 
-/** 請求是不是 HTTPS：網址本身，或前面的反向代理以 X-Forwarded-Proto 告知（只決定 Cookie 的 Secure 屬性；偽造只影響偽造的人自己）。 */
+/** 這台主機自己的位址（在主機上直接開啟，連線不經過網路）。 */
+export function isLoopbackRequest(request: Request): boolean {
+  return /^(localhost|127(\.\d+){3}|\[::1\])$/.test(new URL(request.url).hostname);
+}
+
+/** 請求是不是 HTTPS：網址本身，或前面的反向代理以 X-Forwarded-Proto 告知（偽造只影響偽造的人自己）。 */
 export function isSecureRequest(request: Request): boolean {
   if (new URL(request.url).protocol === 'https:') return true;
   const proto = (request.headers.get('X-Forwarded-Proto') ?? '').split(',')[0].trim().toLowerCase();

@@ -453,7 +453,7 @@ App 的資料格式中，巡檢、工單與車趟之間沒有直接的關聯欄�
   "sync": { "lastWriteAt": 1793615000000, "lastSyncAt": 1793615900000, "failedLogins24h": 0, "denied24h": 0,
             "last24h": { "applied": 40, "rejected": 0, "conflict": 1, "ignored": 2 } },
   "devices": { "active": 6, "admins": 2, "stale": 0, "web": 1, "current": 4, "limited": 0, "unsupported": 0, "unknown": 1 },
-  "security": { "totp": true, "authenticators": 2, "recoveryCodesLeft": 9 },
+  "security": { "totp": true, "authenticators": 2, "recoveryCodesLeft": 9, "https": true, "requireHttps": false },
   "issues": [ { "code": "conflicts", "severity": "info", "count": 1 } ]
 }
 ```
@@ -461,6 +461,7 @@ App 的資料格式中，巡檢、工單與車趟之間沒有直接的關聯欄�
 - `databaseBytes`：無法取得時 `null`。`last24h` 是 App 事件的處理結果。`devices` 只算有效的裝置，後五項相加等於 `active`；`stale` 是超過 14 天沒有連線。
 - `issues` 只列有的項目，`severity` 是 `error`、`warning`、`info`：`schema-mismatch`、`corrupt-records`（內容不是合法 JSON 的有效資料）；
   `no-app-admin`（只有網頁是管理員）、`admin-expiring`（所有管理員的登入都在 3 天內到期）、`unsupported-clients`、`failed-logins`（24 小時內 10 次以上）、
+  `insecure-transport`（這個請求不是 HTTPS，在主機上以 loopback 開啟時除外）、`proxy-untrusted`（經過反向代理但沒有設定層數）、
   `totp-suspended`、`recovery-codes-low`（剩 2 組以下）；`totp-off`（建議啟用兩步驟驗證）、
   `denied-requests`（已配對的裝置權限不足的請求，[`authorization.md`](authorization.md) §6）、`conflicts`、`rejected-events`、`orphan-records`（車牌找不到車輛的紀錄）、`stale-devices`。用戶端遇到不認得的 `code` 時照 `severity` 顯示。
 
@@ -580,6 +581,7 @@ App 的資料格式中，巡檢、工單與車趟之間沒有直接的關聯欄�
 | 401 | `invalid_code` | 配對碼或設定碼錯誤、用過、過期 |
 | 403 | `forbidden` | 角色不允許這個端點或操作 |
 | 403 | `csrf_failed` | 網頁管理的請求沒有通過來源檢查（§13.1） |
+| 403 | `https_required` | 主機設定為只接受 HTTPS（1.3.0，[`deployment-security.md`](deployment-security.md) §1）；`GET /info` 除外。App 應提示改用 `https://` 的網址，不要當成解除配對 |
 | 403 | `admin_only` | `POST /web/login` 用了不是管理員的配對碼（配對碼不會被用掉） |
 | 403 | `not_web_session` | `POST /web/upgrade` 用了 App 的權杖 |
 | 404 | `not_found` | 端點或資源不存在 |

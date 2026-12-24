@@ -3,7 +3,7 @@
 
 import type { ClientInfo } from './client-info.ts';
 import type { DriverBinding, Entity, Role, ScopeFields, StoredRecord, WriteSource } from './types.ts';
-import { ENTITIES } from './types.ts';
+import { ApiError, ENTITIES } from './types.ts';
 import { LEGACY_WEB_TTL_MS } from './web-session.ts';
 
 export interface SqlStatement {
@@ -39,7 +39,7 @@ export const SCHEMA_V4_TABLES: string[] = [
   `CREATE INDEX IF NOT EXISTS fd_audit_at ON fd_audit (at)`,
 ];
 /** 1.3.0 新增的欄位：[資料表, 欄位, 型別]。 */
-const V4_COLUMNS: [string, string, string][] = [
+export const V4_COLUMNS: [string, string, string][] = [
   ['fd_devices', 'client_version', 'TEXT'],
   ['fd_devices', 'client_os', 'TEXT'],
   ['fd_devices', 'last_sync_at', 'INTEGER'],
@@ -387,6 +387,10 @@ export class Repo {
    */
   async migrate(now: number = Date.now()): Promise<{ from: number; to: number }> {
     const from = await this.schemaVersion();
+    // 較新的程式建立的資料庫：不執行，避免以舊的規則寫入（docs/migration.md「降版」）
+    if (from > SCHEMA_VERSION) {
+      throw new ApiError(500, 'server_error', `主機設定錯誤：資料庫是較新版本的程式建立的（資料表版本 ${from}，這個程式最多支援 ${SCHEMA_VERSION}）；請使用較新的程式，或還原升級前的備份`);
+    }
     for (let attempt = 1; ; attempt++) {
       try {
         return { from, to: (await this.migrateSteps(now)).to };
@@ -435,6 +439,10 @@ export class Repo {
         }
       }
       for (const sql of SCHEMA_V4_TABLES) steps.push({ sql });
+      steps.push({
+        sql: `INSERT INTO fd_audit (at, device_id, device_name, entity, entity_id, operation, summary, outcome) VALUES (?, '', '主機', 'server', '', 'upgrade', ?, 'ok')`,
+        params: [now, JSON.stringify({ from, to: SCHEMA_VERSION })],
+      });
       steps.push({ sql: `UPDATE fd_meta SET v = '4' WHERE k = 'schema'` });
       await this.db.batch(steps);
       v = 4;

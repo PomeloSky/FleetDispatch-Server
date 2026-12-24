@@ -15,8 +15,18 @@ services:
       FD_HISTORY_RETENTION_DAYS: ""
       # 兩步驟驗證的救援：驗證器與恢復碼都遺失時暫時設為 "1"，重新設定後改回空白（docs/two-step.md §5）。
       FD_TOTP_DISABLED: ""
+      # 只接受 HTTPS（docs/deployment-security.md §1）：先確認 HTTPS 可以使用，再設為 "1"。
+      FD_REQUIRE_HTTPS: ""
       # 前面有幾層反向代理（0＝直接對外；放在一層反向代理後面時設為 1），配對嘗試次數限制才會用到真實 IP。
       FD_TRUST_PROXY: "0"
+    # 最小權限（docs/deployment-security.md §3）：程式以一般使用者執行，只能寫入 /data。
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     volumes:
       - fleetdispatch-data:/data
     ports:

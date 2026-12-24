@@ -26,7 +26,7 @@ final class HostAdmin
      *
      * @return array<string, mixed>
      */
-    public static function health(Repo $repo, Db $db, Config $config): array
+    public static function health(Repo $repo, Db $db, Config $config, Request $req): array
     {
         $now = Util::nowMs();
         $info = $db->describe();
@@ -59,6 +59,9 @@ final class HostAdmin
         foreach ([
             ['schema-mismatch', 'error', $schemaVersion === Db::SCHEMA_VERSION ? 0 : 1],
             ['corrupt-records', 'error', $repo->corruptRecords()],
+            // 內部網路也算沒有加密；只有在主機上直接開啟（loopback）不提醒
+            ['insecure-transport', 'warning', !$req->isHttps() && !$req->isLoopback() ? 1 : 0],
+            ['proxy-untrusted', 'warning', $config->trustedProxies === 0 && $req->header('X-Forwarded-For') !== null ? 1 : 0],
             ['no-app-admin', 'warning', $appAdmins === 0 ? 1 : 0],
             ['admin-expiring', 'warning', $expiring ? count($admins) : 0],
             ['totp-suspended', 'warning', $authenticators > 0 && $config->totpDisabled ? 1 : 0],
@@ -97,7 +100,8 @@ final class HostAdmin
                 'last24h' => $last24h, 'failedLogins24h' => $failures, 'denied24h' => $denied,
             ],
             'devices' => ['active' => count($active), 'admins' => count($admins), 'stale' => $stale] + $compat,
-            'security' => ['totp' => $authenticators > 0 && !$config->totpDisabled, 'authenticators' => $authenticators, 'recoveryCodesLeft' => $recoveryCodes],
+            'security' => ['totp' => $authenticators > 0 && !$config->totpDisabled, 'authenticators' => $authenticators, 'recoveryCodesLeft' => $recoveryCodes,
+                'https' => $req->isHttps(), 'requireHttps' => $config->requireHttps],
             'issues' => $issues,
         ];
     }
