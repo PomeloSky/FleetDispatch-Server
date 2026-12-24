@@ -13,7 +13,8 @@ export async function adminSuite(t, h) {
   const at = (days, hours = 0) => t0 + days * 86400 + hours * 3600;
   const ms = (apple) => Math.round((apple + APPLE) * 1000);
   const ids = {
-    v1: uuid(), v2: uuid(), dA: uuid(), dB: uuid(),
+    // dA 固定用含 0987 的 UUID：個資檢查不能把 UUID 的十六進位片段當成電話（CI 43664860046 的偶發失敗）
+    v1: uuid(), v2: uuid(), dA: 'AE6A71BB-0987-4437-9E1C-252201EDAA4C', dB: uuid(),
     ta: uuid(), tb: uuid(), tc: uuid(), td: uuid(),
     p1: uuid(), w1: uuid(), w2: uuid(), i1: uuid(), r1: uuid(), r2: uuid(), r3: uuid(), m1: uuid(),
   };
@@ -428,7 +429,10 @@ export async function adminSuite(t, h) {
     assert.ok(driverAudit.length >= 2);
     for (const a of driverAudit.filter((x) => x.summary !== '')) {
       assert.deepEqual(Object.keys(JSON.parse(a.summary)).sort(), ['entityUUID', 'name'], '稽核摘要只有 UUID 與姓名');
-      assert.doesNotMatch(a.summary, /0912|0987|A123/);
+      // 比對完整的個資值（只比對片段時，隨機 UUID 可能剛好含有 0912、0987 或 A123）
+      for (const secret of ['0912-345-678', '0987-654-321', 'A123456789', '夜班', '日班']) {
+        assert.ok(!a.summary.includes(secret), `稽核摘要含有個資：${a.summary}`);
+      }
     }
     expectError(await get('admin/history?outcome=nope'), 400, 'invalid_request');
     expectError(await get('admin/history?source=nope'), 400, 'invalid_request');
