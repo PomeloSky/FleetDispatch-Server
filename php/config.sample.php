@@ -36,6 +36,9 @@ return [
     // （歷史含駕駛人的個資；稽核紀錄不刪除）。見 docs/audit-history.md §4。
     // 'history_retention_days' => 730,
 
+    // 兩步驟驗證的救援：驗證器與恢復碼都遺失時暫時設為 true，登入後在「主機設定 › 兩步驟驗證」停用或重新設定，再刪除這一行。
+    // 'totp_disabled' => true,
+
     // 前面有幾層「你自己控制的」反向代理（用來取得真實的來源 IP，配對嘗試次數限制會用到）：
     //   0 = PHP 直接面對網際網路（一般虛擬主機、Apache／nginx 直接跑 PHP）：不採信 X-Forwarded-For。
     //   1 = 前面剛好有一層反向代理（例如 Cloudflare 代理、另一台 nginx、主機商的 nginx 前端）。

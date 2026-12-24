@@ -28,12 +28,12 @@ const statements = (sql) => sql.split('\n').filter((l) => !l.trimStart().startsW
 function sqliteAccess(file) {
   return {
     exec(list) {
-      const db = new DatabaseSync(file);
+      const db = new DatabaseSync(file, { timeout: 5000 });
       for (const [sql, params = []] of list) db.prepare(sql).run(...params);
       db.close();
     },
     all(sql) {
-      const db = new DatabaseSync(file, { readOnly: true });
+      const db = new DatabaseSync(file, { readOnly: true, timeout: 5000 });
       const rows = db.prepare(sql).all().map((r) => ({ ...r }));
       db.close();
       return rows;
@@ -247,7 +247,7 @@ test('升級資料表時同時進來的請求都成功（Workers／Node 共用�
     seed(sqliteAccess(file), 'sqlite');
     /** 與 D1 相同：每個操作都是非同步，batch 是一個交易；每個執行環境有自己的連線。 */
     const isolate = () => {
-      const db = new DatabaseSync(file);
+      const db = new DatabaseSync(file, { timeout: 5000 });
       db.exec('PRAGMA busy_timeout = 5000');
       const later = () => new Promise((r) => setImmediate(r));
       return {

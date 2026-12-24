@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-// FleetDispatch Server（PHP 版）：載入全部類別（不需要 Composer）。
+// FleetDispatch Server（PHP 版）：載入全部類別（不需要執行 Composer；兩步驟驗證的套件在 vendor/，用到時才載入）。
 // 規格見 docs/protocol.md；行為與 core/src（TypeScript 參考實作）一致。
 
 require_once __DIR__ . '/Version.php';
@@ -27,5 +27,7 @@ require_once __DIR__ . '/Admin.php';
 require_once __DIR__ . '/Reports.php';
 require_once __DIR__ . '/AdminApi.php';
 require_once __DIR__ . '/HostAdmin.php';
+require_once __DIR__ . '/Totp.php';
+require_once __DIR__ . '/TwoStep.php';
 require_once __DIR__ . '/Api.php';
 require_once __DIR__ . '/App.php';

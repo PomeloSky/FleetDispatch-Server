@@ -22,7 +22,7 @@
     trip: '車趟', vehicle: '車輛', driver: '駕駛人', maintenance: '保養紀錄', maintenanceItem: '保養項目',
     preset: '派車預設值', tripRequest: '用車申請', part: '零件', workOrder: '工單', inspection: '巡檢',
   };
-  const AUDIT_ENTITY = { history: '修改歷史', audit: '稽核紀錄', device: '裝置', pairingCode: '配對碼', server: '主機設定' };
+  const AUDIT_ENTITY = { history: '修改歷史', audit: '稽核紀錄', device: '裝置', pairingCode: '配對碼', server: '主機設定', report: '報表', totp: '兩步驟驗證' };
   const OPERATION = { create: '新增', update: '修改', delete: '刪除' };
   const OUTCOME = { applied: '已套用', rejected: '被拒絕', conflict: '版本衝突', ignored: '略過' };
   const SOURCE = { app: 'App', web: '網頁管理', api: 'API', cascade: '連鎖刪除' };
@@ -36,7 +36,8 @@
     'invalid-expected-revision': '版本號格式錯誤', 'vehicle-deleted': '刪除車輛時一併刪除',
   };
   /** 操作失敗的原因（1.3.0）。 */
-  const FAILURE_REASON = { invalid_code: '配對碼或設定碼錯誤', last_admin: '最後一位可以使用的管理員', role: '角色不允許', scope: '不在自己的範圍', csrf: '網頁來源驗證失敗' };
+  const FAILURE_REASON = { invalid_code: '配對碼或設定碼錯誤', last_admin: '最後一位可以使用的管理員', role: '角色不允許', scope: '不在自己的範圍', csrf: '網頁來源驗證失敗', totp_invalid: '兩步驟驗證的驗證碼錯誤' };
+  const FACTOR = { totp: '兩步驟驗證', recovery: '恢復碼' };
   const VARIANT = { cloudflare: 'Cloudflare Workers＋D1', php: 'PHP', docker: 'Docker／Node' };
   const PLATFORM = { ios: 'iOS', ipados: 'iPadOS', android: 'Android', macos: 'macOS', windows: 'Windows', web: '網頁' };
   const REQUEST_STATUS = { pending: '待簽核', approved: '已核准', rejected: '已退回', cancelled: '已取消' };
@@ -54,7 +55,7 @@
   };
   const ENTITY_ROUTE = Object.fromEntries(Object.entries(LIST_ROUTES).map(([r, e]) => [e, r]));
   /** 子分頁所屬的側欄項目。 */
-  const ROUTE_NAV = { workorders: 'inspections', maintitems: 'maintenance', parts: 'maintenance', audit: 'history', health: 'settings', sessions: 'settings' };
+  const ROUTE_NAV = { workorders: 'inspections', maintitems: 'maintenance', parts: 'maintenance', audit: 'history', health: 'settings', sessions: 'settings', twostep: 'settings' };
   const ENTITY_NAV = {
     trip: 'trips', vehicle: 'vehicles', driver: 'drivers', tripRequest: 'requests', inspection: 'inspections', workOrder: 'inspections',
     maintenance: 'maintenance', maintenanceItem: 'maintenance', part: 'maintenance', preset: 'settings',
@@ -63,7 +64,7 @@
     inspections: [['inspections', '巡檢'], ['workorders', '工單']],
     maintenance: [['maintenance', '保養紀錄'], ['maintitems', '保養項目'], ['parts', '零件']],
     history: [['history', '修改前後歷史'], ['audit', '稽核紀錄']],
-    settings: [['settings', '主機設定'], ['health', '主機健康'], ['sessions', '網頁登入']],
+    settings: [['settings', '主機設定'], ['health', '主機健康'], ['sessions', '網頁登入'], ['twostep', '兩步驟驗證']],
   };
   /** 裝置的 App 版本相容性（1.3.0）。 */
   const COMPAT = {
@@ -77,6 +78,9 @@
     'admin-expiring': ['所有管理員的登入都將在 3 天內到期', '請先建立管理員配對碼，或打開 App 同步一次。', '#codes', '建立配對碼'],
     'unsupported-clients': ['有裝置的 App 版本太舊', '請更新到 8.0 以上。', '#devices', '查看裝置'],
     'failed-logins': ['過去 24 小時有很多次登入或配對失敗', '如果不是自己人輸入錯誤，建議把網頁管理的網址改成不容易猜到的路徑。', '#audit?outcome=failed', '查看失敗的登入'],
+    'totp-suspended': ['兩步驟驗證已暫停', '部署設定（FD_TOTP_DISABLED 或 totp_disabled）讓主機暫時不要求驗證碼。重新設定驗證器之後，請刪除這個設定。', '#twostep', '兩步驟驗證'],
+    'recovery-codes-low': ['恢復碼快用完了', '請重新產生恢復碼並妥善保存。', '#twostep', '兩步驟驗證'],
+    'totp-off': ['建議啟用兩步驟驗證', '啟用後，只有配對碼的人無法登入網頁管理或把裝置配對成管理員。', '#twostep', '設定'],
     'denied-requests': ['過去 24 小時有權限不足的請求', '已配對的裝置使用了角色不允許的功能。次數很多或不是自己人操作時，請解除那台裝置的配對。', '#audit?action=device%3Adenied', '查看'],
     conflicts: ['過去 24 小時的版本衝突', '兩台裝置改了同一筆資料；沒有寫入的內容保留在修改歷史。', '#history?outcome=notApplied', '查看'],
     'rejected-events': ['過去 24 小時被拒絕的修改', '通常是角色或資料範圍不允許。', '#history?outcome=notApplied', '查看'],
@@ -220,7 +224,10 @@
         p.from && p.to ? `${roleText(p.from)} → ${roleText(p.to)}` : null,
         p.driverBinding && p.driverBinding.driverName ? `綁定 ${p.driverBinding.driverName}` : null,
         typeof p.count === 'number' ? `${p.count} 個` : null, typeof p.codes === 'number' ? `刪除 ${p.codes} 組未使用的配對碼` : null,
-        FAILURE_REASON[p.reason] || p.reason, p.route]
+        FACTOR[p.factor] || null, FAILURE_REASON[p.reason] || p.reason, p.route]
+        .filter((v) => typeof v === 'string' && v !== '').join('・'),
+      report: () => ({ trips: '車趟', maintenance: '保養', workOrders: '工單', inspections: '巡檢' })[p.kind] || p.kind || '',
+      totp: () => [p.label, typeof p.count === 'number' ? `${p.count} 組恢復碼` : null, FACTOR[p.factor] || null, FAILURE_REASON[p.reason] || p.reason]
         .filter((v) => typeof v === 'string' && v !== '').join('・'),
       audit: () => (typeof p.count === 'number' ? `${fmtNum(p.count, 0)} 筆` : ''),
       pairingCode: () => [ROLE[p.role] || p.role, p.label, p.driverBinding && p.driverBinding.driverName ? `綁定 ${p.driverBinding.driverName}` : null,
@@ -306,7 +313,7 @@
   }
 
   /** 呼叫 API。登入 Cookie 由瀏覽器自動帶上；`auth` 是 false 的請求（登入前）收到 401 不會結束登入。 */
-  async function call(method, path, body, auth = true, extra = null) {
+  async function call(method, path, body, auth = true, extra = null, retry = true) {
     const headers = { Accept: 'application/json', ...(extra || {}) };
     if (method !== 'GET' && method !== 'HEAD') headers[CSRF_HEADER] = state.csrf || 'login';
     if (body !== undefined) headers['Content-Type'] = 'application/json';
@@ -331,6 +338,7 @@
         Number(res.headers.get('Retry-After')) || undefined);
       failure.data = err; // 補充資料：fields（欄位錯誤）、current（版本衝突）、cascade（影響範圍改變）
       if (res.status === 401 && auth && state.me) expire();
+      if (failure.code === 'reauth_required' && retry && (await verifyIdentity())) return call(method, path, body, auth, extra, false);
       throw failure;
     }
     return data;
@@ -621,7 +629,10 @@
     const nameInput = h('input', { type: 'text', id: 'login-name', maxlength: '100', required: true, value: '網頁管理（' + browserName() + '）' });
     const remember = h('input', { type: 'checkbox', id: 'login-remember' });
     const submit = h('button', { class: 'btn', type: 'submit', text: setup ? '建立管理員' : '登入' });
-    const status = h('div');
+    const status = h('div', { 'aria-live': 'polite' });
+    // 主機啟用兩步驟驗證時，第一次送出後才顯示（配對碼還沒有用掉）
+    const second = codeField('login-totp');
+    second.node.hidden = true;
 
     const form = h('form', { class: 'stack', novalidate: true },
       h('div', { class: 'field' },
@@ -638,6 +649,7 @@
         : h('label', { class: 'check', for: 'login-remember' }, remember,
           h('span', null, '記住這個瀏覽器', h('br'),
             h('span', { class: 'muted', text: '勾選：90 天內有效，30 天沒有使用需要重新登入。不勾選：關閉瀏覽器、閒置 2 小時或登入 12 小時後需要重新登入。公用電腦請不要勾選，用完請登出。' }))),
+      second.node,
       status,
       h('div', { class: 'row' }, submit));
 
@@ -652,11 +664,19 @@
       submit.disabled = true;
       clear(status);
       try {
-        adopt(await call('POST', 'web/login', { code: setup ? raw : raw.toUpperCase(), deviceName, remember: setup || remember.checked }, false));
+        adopt(await call('POST', 'web/login', { code: setup ? raw : raw.toUpperCase(), deviceName, remember: setup || remember.checked, ...(second.node.hidden ? {} : second.body() || {}) }, false));
         await boot();
       } catch (e) {
         submit.disabled = false;
-        const msg = e.code === 'rate_limited'
+        if (e.code === 'totp_required' || e.code === 'totp_invalid') {
+          const asked = !second.node.hidden;
+          second.node.hidden = false;
+          second.input.value = '';
+          clear(status).append(asked ? banner('error', e.message) : banner('info', '請輸入驗證碼', '這台主機已啟用兩步驟驗證。'));
+          second.input.focus();
+          return;
+        }
+        const msg = e.code === 'rate_limited' && !second.node.hidden ? codeError(e) : e.code === 'rate_limited'
           ? `嘗試太多次，請 ${Math.ceil((e.retryAfter || 900) / 60)} 分鐘後再試。`
           : e.code === 'invalid_code' ? (setup ? '設定碼不正確。' : '配對碼錯誤、已使用或已過期。')
             : e.code === 'admin_only' ? '這不是「管理員」的配對碼：網頁管理只能用管理員配對碼登入（這組配對碼沒有被用掉，仍可在 App 使用）。'
@@ -1465,6 +1485,118 @@
     return dlg;
   }
 
+  // ───────── 兩步驟驗證（1.3.0） ─────────
+
+  /** 驗證碼（6 位數）或恢復碼的輸入欄位；`body()` 是送給主機的內容，沒有輸入時 null。 */
+  function codeField(id, hint) {
+    const input = h('input', { type: 'text', id, class: 'code otp', inputmode: 'text', autocomplete: 'one-time-code', autocapitalize: 'characters', spellcheck: 'false', maxlength: '20', required: true });
+    return {
+      input,
+      node: h('div', { class: 'field' }, h('label', { for: id, text: '驗證碼或恢復碼' }), input,
+        h('span', { class: 'hint', text: hint || '驗證器 App 顯示的 6 位數驗證碼；手機不在身邊時，輸入一組恢復碼（每組只能用一次）。' })),
+      body() {
+        const v = input.value.trim();
+        if (v === '') return null;
+        return /^[0-9\s]+$/.test(v) ? { totp: v } : { recoveryCode: v };
+      },
+    };
+  }
+
+  const codeError = (e) => (e.code === 'rate_limited' ? `${e.message}（約 ${Math.ceil((e.retryAfter || 900) / 60)} 分鐘）` : e.message);
+
+  /**
+   * 要求輸入驗證碼的對話框（獨立於其他對話框，不會把下面的關掉）。`submit(body)` 成功時關閉並回傳 true，取消時 false；
+   * 主機拒絕時留在對話框顯示原因。
+   */
+  function askCode(title, text, okLabel, submit, danger = false) {
+    return new Promise((resolve) => {
+      const field = codeField('verify-code');
+      const status = h('div', { 'aria-live': 'polite' });
+      const ok = h('button', { class: danger ? 'btn danger' : 'btn', type: 'submit', text: okLabel });
+      const cancel = h('button', { class: 'btn ghost', type: 'button', text: '取消' });
+      const form = h('form', { class: 'stack', novalidate: true }, h('p', { text }), field.node, status, h('div', { class: 'row' }, ok, cancel));
+      const dlg = h('dialog', { 'aria-label': title }, h('div', { class: 'dlg' }, h('h2', { text: title }), form));
+      let done = false;
+      dlg.addEventListener('close', () => {
+        dlg.remove();
+        resolve(done);
+      });
+      cancel.addEventListener('click', () => dlg.close());
+      form.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const body = field.body();
+        if (!body) {
+          clear(status).append(banner('error', '請輸入驗證碼。'));
+          return;
+        }
+        ok.disabled = true;
+        try {
+          await submit(body);
+          done = true;
+          dlg.close();
+        } catch (e) {
+          ok.disabled = false;
+          if (e.status === 401) dlg.close();
+          clear(status).append(banner('error', codeError(e)));
+          field.input.value = '';
+          field.input.focus();
+        }
+      });
+      document.body.append(dlg);
+      dlg.showModal();
+      field.input.focus();
+    });
+  }
+
+  /** 敏感操作前的重新驗證；通過後 15 分鐘內不用再輸入。同時有好幾個請求需要時共用同一個對話框。 */
+  let verifying = null;
+  function verifyIdentity() {
+    verifying ||= askCode('請再驗證一次', '這個操作需要兩步驟驗證。通過後 15 分鐘內不用再輸入。', '繼續', (body) => call('POST', 'admin/totp/verify', body, true, null, false))
+      .finally(() => { verifying = null; });
+    return verifying;
+  }
+
+  /** 在這個瀏覽器裡產生 QR Code（內容含密鑰，不送到任何地方）。固定白底黑點，深色模式也能掃描。 */
+  function qrSvg(text) {
+    const qr = qrcode(0, 'M');
+    qr.addData(text, 'Byte');
+    qr.make();
+    const n = qr.getModuleCount();
+    let d = '';
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (qr.isDark(y, x)) d += `M${x + 4} ${y + 4}h1v1h-1z`;
+    const el = (tag, attrs) => {
+      const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+      for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v));
+      return e;
+    };
+    const svg = el('svg', { viewBox: `0 0 ${n + 8} ${n + 8}`, class: 'qr', role: 'img', 'aria-label': '驗證器 App 掃描用的 QR Code', 'shape-rendering': 'crispEdges' });
+    svg.append(el('rect', { width: n + 8, height: n + 8, fill: '#fff' }), el('path', { d, fill: '#000' }));
+    return svg;
+  }
+
+  /** 顯示恢復碼（只出現一次）：勾選已保存之後才能關閉。 */
+  function showRecoveryCodes(codes) {
+    const text = `FleetDispatch Server 恢復碼\n主機：${state.info.name}\n產生時間：${fmtTime(Date.now())}\n每組只能用一次。\n\n${codes.join('\n')}\n`;
+    const close = h('button', { class: 'btn', type: 'button', text: '完成', disabled: true, onclick: () => closeDialog() });
+    const saved = h('input', { type: 'checkbox', id: 'codes-saved', onchange: (ev) => { close.disabled = !ev.currentTarget.checked; } });
+    const download = () => {
+      const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+      const a = h('a', { href: url, download: 'FleetDispatch-recovery-codes.txt' });
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+    const dlg = showDialog('請保存恢復碼',
+      h('p', { text: '驗證器遺失時，用恢復碼代替驗證碼。每組只能用一次，離開這個畫面後就無法再查看。請存在密碼管理工具，或印出來放在安全的地方，不要和手機放在一起。' }),
+      h('ul', { class: 'recovery', 'aria-label': '恢復碼' }, codes.map((c) => h('li', { text: c }))),
+      h('div', { class: 'row' }, copyButton(codes.join('\n'), '複製全部'), h('button', { class: 'btn ghost small', type: 'button', text: '下載文字檔', onclick: download })),
+      h('label', { class: 'check', for: 'codes-saved' }, saved, h('span', { text: '我已經保存恢復碼' })),
+      h('div', { class: 'row' }, close));
+    dlg.addEventListener('cancel', (ev) => { if (!saved.checked) ev.preventDefault(); });
+    return new Promise((r) => dlg.addEventListener('close', r));
+  }
+
   function reasonField(id) {
     const input = h('input', { type: 'text', id, maxlength: '500', required: true, autocomplete: 'off' });
     const chips = h('div', { class: 'reasons' }, (state.schema.reasons || []).map((r) => h('button', { type: 'button', text: r, onclick: () => { input.value = r; input.focus(); } })));
@@ -2176,16 +2308,23 @@
   }
 
   /** 下載 CSV（以 fetch 取得後存檔，檔名依主機的 Content-Disposition）。 */
-  async function downloadCsv(path, button) {
+  async function downloadCsv(path, button, retry = true) {
     if (button) button.disabled = true;
     try {
       const res = await fetch(API + path, { headers: { Accept: 'text/csv' }, cache: 'no-store', credentials: 'same-origin' });
       if (!res.ok) {
         let msg = `主機回應錯誤（HTTP ${res.status}）`;
+        let code = '';
         try {
-          msg = (await res.json()).error.message || msg;
+          const { error } = await res.json();
+          msg = error.message || msg;
+          code = error.code;
         } catch {
           /* 不是 JSON */
+        }
+        if (code === 'reauth_required' && retry && (await verifyIdentity())) {
+          await downloadCsv(path, button, false);
+          return;
         }
         if (res.status === 401) expire();
         throw new Error(msg);
@@ -2244,7 +2383,8 @@
     ['device:web-login', '登入網頁管理'], ['device:pair', '配對裝置'], ['device:update', '變更角色或綁定'], ['device:revoke', '解除配對'],
     ['device:unpair', '自行解除配對（登出）'], ['device:web-revoke', '撤銷網頁登入'], ['device:web-revoke-all', '撤銷其他網頁登入'],
     ['pairingCode:create', '建立配對碼'], ['pairingCode:delete', '撤銷配對碼'], ['server:rename', '變更主機名稱'], ['audit:export', '匯出稽核紀錄'],
-    ['device:denied', '權限不足的請求'],
+    ['device:denied', '權限不足的請求'], ['report:export', '匯出報表'], ['totp:enable', '啟用兩步驟驗證'], ['totp:disable', '停用兩步驟驗證'],
+    ['totp:create', '新增驗證器'], ['totp:delete', '移除驗證器'], ['totp:recovery-new', '重新產生恢復碼'], ['totp:verify', '重新驗證'],
   ];
 
   async function viewAudit(panel, query) {
@@ -2326,7 +2466,8 @@
     'device:pair': '配對裝置', 'device:web-login': '登入網頁管理', 'device:web-upgrade': '網頁登入改用 Cookie', 'device:unpair': '自行解除配對（登出）',
     'device:update': '變更裝置的角色或綁定', 'device:revoke': '解除裝置的配對', 'pairingCode:create': '建立配對碼', 'pairingCode:delete': '撤銷配對碼',
     'server:rename': '變更主機名稱', 'device:web-revoke': '撤銷網頁登入', 'device:web-revoke-all': '撤銷其他網頁登入', 'audit:export': '匯出稽核紀錄',
-    'device:denied': '權限不足的請求',
+    'device:denied': '權限不足的請求', 'report:export': '匯出報表', 'totp:enable': '啟用兩步驟驗證', 'totp:disable': '停用兩步驟驗證',
+    'totp:create': '新增驗證器', 'totp:delete': '移除驗證器', 'totp:recovery-new': '重新產生恢復碼', 'totp:verify': '重新驗證（敏感操作）',
   };
 
   function auditAction(a) {
@@ -2459,8 +2600,100 @@
       table(['瀏覽器', '最近使用', '登入時間', '有效到', ''], rows, '目前沒有網頁登入。'), h('div', { class: 'row' }, all)));
   }
 
+  async function viewTwoStep(panel) {
+    const s = await call('GET', 'admin/totp');
+    const refresh = () => renderRoute();
+    /** 登記驗證器：掃描 QR Code → 輸入第一組驗證碼 → （第一個）保存恢復碼。 */
+    const enroll = async (label, extra) => {
+      const e = await call('POST', 'admin/totp/authenticators', { label, ...extra });
+      const code = h('input', { type: 'text', id: 'enroll-code', class: 'code otp', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: '7', required: true, placeholder: '123456' });
+      const status = h('div', { 'aria-live': 'polite' });
+      const ok = h('button', { class: 'btn', type: 'submit', text: s.enabled ? '新增' : '啟用' });
+      const form = h('form', { class: 'stack', novalidate: true },
+        h('ol', { class: 'steps' },
+          h('li', { text: '打開手機的驗證器 App（例如 Google Authenticator、Microsoft Authenticator、iPhone 的「密碼」），選擇新增並掃描這個 QR Code。' }),
+          h('li', { text: '輸入 App 顯示的 6 位數驗證碼。' })),
+        h('div', { class: 'enroll' }, qrSvg(e.uri),
+          h('div', { class: 'field' }, h('span', { class: 'small', text: '無法掃描時，手動輸入這組密鑰（以時間為準）：' }), h('code', { class: 'secret', text: e.secret.replace(/(.{4})(?=.)/g, '$1 ') }), h('div', null, copyButton(e.secret, '複製密鑰')))),
+        h('div', { class: 'field' }, h('label', { for: 'enroll-code', text: '驗證碼' }), code),
+        status, h('div', { class: 'row' }, ok, h('button', { class: 'btn ghost', type: 'button', text: '取消', onclick: () => closeDialog() })));
+      form.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        ok.disabled = true;
+        try {
+          const r = await call('POST', `admin/totp/authenticators/${encodeURIComponent(e.id)}/confirm`, { totp: code.value });
+          toast(s.enabled ? '已新增驗證器' : '已啟用兩步驟驗證', 'ok');
+          if (r.recoveryCodes) await showRecoveryCodes(r.recoveryCodes);
+          else closeDialog();
+          refresh();
+        } catch (err) {
+          ok.disabled = false;
+          clear(status).append(banner('error', err.message));
+          code.select();
+        }
+      });
+      showDialog('設定驗證器', form);
+      code.focus();
+    };
+
+    const name = h('input', { type: 'text', id: 'authenticator-name', maxlength: '50', required: true, placeholder: '例如：王小明的手機' });
+    const add = h('button', { class: 'btn', type: 'submit', text: s.enabled ? '新增驗證器' : '開始設定' });
+    const addForm = h('form', { class: 'stack', novalidate: true },
+      h('div', { class: 'field' }, h('label', { for: 'authenticator-name', text: '驗證器的名稱' }), name,
+        h('span', { class: 'hint', text: '主機沒有使用者帳號，所以每位管理員各登記一個自己的驗證器，任何一個都能通過。名稱用來辨認是誰的。' })),
+      h('div', { class: 'row' }, add));
+    addForm.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const label = name.value.trim();
+      if (!label) {
+        name.focus();
+        return;
+      }
+      try {
+        if (s.enabled && !s.suspended) await askCode('新增驗證器', '請先以現有的驗證器確認。', '下一步', (body) => enroll(label, body));
+        else await enroll(label, {});
+      } catch (e) {
+        if (e.status !== 401) toast(e.message);
+      }
+    });
+
+    const state2 = s.suspended ? h('span', { class: 'chip warn', text: '已暫停' }) : s.enabled ? h('span', { class: 'chip ok', text: '已啟用' }) : h('span', { class: 'chip', text: '未啟用' });
+    const parts = [subtabs('twostep'), h('div', { class: 'row' }, state2, h('span', { class: 'spacer' }), refreshButton())];
+    if (s.suspended && s.enabled) parts.push(banner('warn', '部署設定讓主機暫時不要求驗證碼', '請在這裡移除遺失的驗證器或停用後重新設定，完成後刪除 FD_TOTP_DISABLED（PHP 是 totp_disabled）設定。'));
+    clear(panel).append(card('兩步驟驗證', '啟用後，登入網頁管理、把裝置配對成管理員、建立管理員配對碼、匯出與查看個資，除了原本的方式，還要驗證器 App 的驗證碼。已經配對的 App 與駕駛、檢視者的配對不受影響。', ...parts,
+      s.enabled ? table(['驗證器', '新增時間', '最近使用', ''], s.authenticators.map((a) => h('tr', null,
+        h('td', { text: a.label }), h('td', { class: 'num opt', text: fmtTime(a.createdAt) }), h('td', { class: 'nowrap', title: fmtTime(a.lastUsedAt), text: fmtAgo(a.lastUsedAt) }),
+        h('td', null, h('button', {
+          class: 'btn danger small', type: 'button', text: '移除', 'aria-label': `移除 ${a.label}`, disabled: s.authenticators.length === 1,
+          title: s.authenticators.length === 1 ? '最後一個驗證器不能移除；不再使用時請停用兩步驟驗證' : null,
+          onclick: () => guarded('移除驗證器', `移除「${a.label}」之後，它的驗證碼不能再使用。`, '移除', `admin/totp/authenticators/${encodeURIComponent(a.id)}/remove`, '已移除'),
+        })))), '') : null),
+    card(s.enabled ? '新增驗證器' : '啟用', null, addForm));
+    if (!s.enabled) return;
+
+    /** 需要驗證碼的管理操作。 */
+    async function guarded(title, text, okLabel, path, done, after) {
+      const run = async (body) => {
+        const r = await call('POST', path, body);
+        toast(done, 'ok');
+        if (after) setTimeout(() => after(r), 0);
+      };
+      if (s.suspended) {
+        if (!window.confirm(text)) return;
+        await run({}).catch((e) => toast(e.message));
+      } else if (!(await askCode(title, text, okLabel, run, true))) {
+        return;
+      }
+      if (!after) refresh();
+    }
+    panel.append(card('恢復碼', `還有 ${s.recoveryCodesLeft} 組可以使用。重新產生後，舊的恢復碼全部失效。`,
+      h('div', { class: 'row' }, h('button', { class: 'btn ghost', type: 'button', text: '重新產生恢復碼', onclick: () => guarded('重新產生恢復碼', '舊的恢復碼會全部失效。', '重新產生', 'admin/totp/recovery-codes', '已重新產生', async (r) => { await showRecoveryCodes(r.recoveryCodes); refresh(); }) }))),
+    card('停用', '停用後移除全部驗證器與恢復碼，登入時只需要配對碼。',
+      h('div', { class: 'row' }, h('button', { class: 'btn danger', type: 'button', text: '停用兩步驟驗證', onclick: () => guarded('停用兩步驟驗證', '停用後，登入網頁管理只需要管理員的配對碼。', '停用', 'admin/totp/disable', '已停用') }))));
+  }
+
   const VIEWS = {
-    sessions: viewSessions, health: viewHealth, overview: viewOverview, devices: viewDevices, codes: viewCodes, locations: viewLocations, reports: viewReports,
+    twostep: viewTwoStep, sessions: viewSessions, health: viewHealth, overview: viewOverview, devices: viewDevices, codes: viewCodes, locations: viewLocations, reports: viewReports,
     history: viewHistory, audit: viewAudit, settings: viewSettings,
   };
 

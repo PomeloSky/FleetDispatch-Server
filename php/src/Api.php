@@ -73,6 +73,14 @@ final class Api
         ['admin/web-sessions/revoke-others', ['POST' => 'admin']],
         ['admin/web-sessions/*', ['DELETE' => 'admin']],
         ['admin/audit/export', ['GET' => 'admin']],
+        // 1.3.0：管理員的兩步驟驗證（§7.12）
+        ['admin/totp', ['GET' => 'admin']],
+        ['admin/totp/verify', ['POST' => 'admin']],
+        ['admin/totp/authenticators', ['POST' => 'admin']],
+        ['admin/totp/authenticators/*/confirm', ['POST' => 'admin']],
+        ['admin/totp/authenticators/*/remove', ['POST' => 'admin']],
+        ['admin/totp/recovery-codes', ['POST' => 'admin']],
+        ['admin/totp/disable', ['POST' => 'admin']],
     ];
 
     /** 已處理事件的保留期間（毫秒）。 */
@@ -80,6 +88,7 @@ final class Api
 
     private readonly Repo $repo;
     private readonly string $ip;
+    private readonly TwoStep $twoStep;
 
     public function __construct(
         private readonly Request $req,
@@ -89,6 +98,7 @@ final class Api
         $this->repo = new Repo($db);
         // 配對嘗試次數限制的來源（IPv6 以 /64 網段計算，docs/security-review.md §4.5）
         $this->ip = Util::rateLimitKey($req->clientIp($config->trustedProxies));
+        $this->twoStep = new TwoStep($this->repo, $db, $config, $this->ip, $this->checkFailureLimit(...), $this->auditOp(...), self::MAX_FAILED_AUDIT);
     }
 
     /** 取 `/api/v1/` 之後的路徑（支援基底路徑與 `/index.php/api/v1/`）；不是 API 路徑時回傳 null。 */
@@ -232,6 +242,20 @@ final class Api
                 });
                 return Response::noContent();
             }
+            if ($pattern === 'admin/totp') {
+                return Response::json($this->twoStep->status($s));
+            }
+            if (str_starts_with($pattern, 'admin/totp/')) {
+                $body = $this->readJson();
+                return Response::json(match ($pattern) {
+                    'admin/totp/verify' => $this->twoStep->verify($s, $body),
+                    'admin/totp/authenticators' => $this->twoStep->enroll($s, $body),
+                    'admin/totp/authenticators/*/confirm' => $this->twoStep->confirm($s, $seg[3], $body),
+                    'admin/totp/authenticators/*/remove' => $this->twoStep->remove($s, $seg[3], $body),
+                    'admin/totp/recovery-codes' => $this->twoStep->recoveryCodes($s, $body),
+                    'admin/totp/disable' => $this->twoStep->disable($s, $body),
+                });
+            }
             if ($is('GET', 'admin/audit/export')) {
                 return $this->exportAudit($s);
             }
@@ -267,7 +291,11 @@ final class Api
                 return Response::json($admin->reportSummary());
             }
             if ($is('GET', 'admin/reports/export')) {
-                return $admin->reportExport();
+                $this->twoStep->requireRecent($s);
+                $report = $admin->reportExport();
+                $this->auditOp($s->deviceId, $s->deviceName, 'report', '', 'export',
+                    ['kind' => $this->req->query('kind'), 'from' => $this->req->query('from'), 'to' => $this->req->query('to')]);
+                return $report;
             }
         }
         throw new ApiError(404, 'not_found', '找不到這個端點');
@@ -367,8 +395,8 @@ final class Api
             'setupRequired' => $this->repo->countActiveAdmins(Util::nowMs()) === 0,
             'setupConfigured' => $this->config->setupToken !== null,
             // 1.2.0：冪等、revision（expectedRevision 與 conflict）、修改前後歷史、網頁管理以 Cookie 登入；
-            // 1.3.0：回報 App 版本、主機健康、網頁工作階段、稽核紀錄的篩選與匯出。舊版 App 不使用，照舊運作。
-            'features' => ['liveLocations', 'audit', 'idempotency', 'revision', 'history', 'webSession', 'clientInfo', 'health', 'webSessions', 'auditFilter'],
+            // 1.3.0：回報 App 版本、主機健康、網頁工作階段、稽核紀錄的篩選與匯出、管理員的兩步驟驗證。舊版 App 不使用，照舊運作。
+            'features' => ['liveLocations', 'audit', 'idempotency', 'revision', 'history', 'webSession', 'clientInfo', 'health', 'webSessions', 'auditFilter', 'totp'],
             'schemaVersion' => $this->db->schemaVersion(),
             'limits' => ['maxEventsPerRequest' => self::MAX_EVENTS_PER_REQUEST, 'maxBodyBytes' => self::MAX_BODY_BYTES],
         ];
@@ -398,12 +426,13 @@ final class Api
         if ($existing !== null && self::hasLiveToken($existing, $now)) {
             throw new ApiError(409, 'device_conflict', '這台裝置已經配對；請由管理員先解除配對');
         }
+        $factor = $grant['role'] === 'admin' ? $this->twoStep->secondFactor($body, $now, 'pair', '', $deviceName) : null;
 
         $token = Crypto::newToken();
         $expiresAt = $now + self::TOKEN_TTL_MS;
         $device = [
             'id' => $deviceId, 'name' => $deviceName, 'platform' => $platform, 'role' => $grant['role'], 'binding' => $grant['binding'],
-            'tokenHash' => Crypto::sha256Hex($token), 'expiresAt' => $expiresAt,
+            'tokenHash' => Crypto::sha256Hex($token), 'expiresAt' => $expiresAt, 'mfaAt' => $factor !== null ? $now : null,
         ];
         $outcome = $this->savePairing($grant['codeHash'], $device, $now);
         if ($outcome === 'conflict') {
@@ -415,7 +444,7 @@ final class Api
         $this->auditOp($deviceId, $deviceName, 'device', $deviceId, 'pair', [
             'role' => $grant['role'], 'platform' => $platform, 'via' => $grant['codeHash'] !== null ? 'code' : 'setup',
             'codeId' => $grant['codeId'], 'driverBinding' => $grant['binding'],
-        ]);
+        ] + TwoStep::note($factor));
         return [
             'token' => $token,
             'deviceId' => $deviceId,
@@ -434,11 +463,7 @@ final class Api
      */
     private function checkCode(string $code, int $now): array
     {
-        $f = $this->repo->failures($this->ip, $now - self::ATTEMPT_WINDOW_MS);
-        if ($f['count'] >= self::MAX_FAILURES) {
-            $retry = max(1, (int) ceil((($f['oldest'] ?? $now) + self::ATTEMPT_WINDOW_MS - $now) / 1000));
-            throw new ApiError(429, 'rate_limited', '嘗試太多次，請稍後再試', $retry);
-        }
+        $this->checkFailureLimit($now);
         if ($this->repo->countActiveAdmins($now) === 0) {
             if ($this->config->setupToken === null) {
                 throw new ApiError(409, 'setup_not_configured', '主機尚未設定設定碼（請依部署文件在 config.php 設定 setup_token）');
@@ -538,6 +563,7 @@ final class Api
 
     private function exportAudit(Session $s): Response
     {
+        $this->twoStep->requireRecent($s);
         $r = HostAdmin::auditCsv($this->repo, $this->req);
         $this->auditOp($s->deviceId, $s->deviceName, 'audit', '', 'export', ['count' => $r['count'], 'filter' => $r['filter']]);
         return Response::csv($r['filename'], $r['body']);
@@ -559,6 +585,16 @@ final class Api
                 $this->auditOp($s->deviceId, $s->deviceName, 'device', $deviceId, $operation, ['reason' => 'last_admin'], 'failed');
             }
             throw $e;
+        }
+    }
+
+    /** 同一個來源 15 分鐘內失敗太多次時回 429。 */
+    private function checkFailureLimit(int $now): void
+    {
+        $f = $this->repo->failures($this->ip, $now - self::ATTEMPT_WINDOW_MS);
+        if ($f['count'] >= self::MAX_FAILURES) {
+            $retry = max(1, (int) ceil((($f['oldest'] ?? $now) + self::ATTEMPT_WINDOW_MS - $now) / 1000));
+            throw new ApiError(429, 'rate_limited', '嘗試太多次，請稍後再試', $retry);
         }
     }
 
@@ -615,20 +651,21 @@ final class Api
         if ($grant['role'] !== 'admin') {
             throw new ApiError(403, 'admin_only', '網頁管理只能用「管理員」的配對碼登入');
         }
+        $factor = $this->twoStep->secondFactor($body, $now, 'web-login', '', $deviceName);
         $deviceId = Crypto::uuid4();
         $token = Crypto::newToken();
         $until = $now + WebSession::LIFETIME[$kind]['maxMs'];
         $device = [
             'id' => $deviceId, 'name' => $deviceName, 'platform' => 'web', 'role' => 'admin', 'binding' => null,
             'tokenHash' => Crypto::sha256Hex($token), 'expiresAt' => WebSession::expiry($kind, $now, $until),
-            'web' => ['kind' => $kind, 'until' => $until],
+            'web' => ['kind' => $kind, 'until' => $until], 'mfaAt' => $factor !== null ? $now : null,
         ];
         if ($this->savePairing($grant['codeHash'], $device, $now) !== 'ok') {
             $this->failCode($now);
         }
         $this->auditOp($deviceId, $deviceName, 'device', $deviceId, 'web-login', [
             'via' => $grant['codeHash'] !== null ? 'code' : 'setup', 'codeId' => $grant['codeId'], 'remember' => $kind === 'remember',
-        ]);
+        ] + TwoStep::note($factor));
         return $this->webSessionResponse($token, $deviceId, $kind, $until, $now);
     }
 
@@ -720,7 +757,7 @@ final class Api
             throw new ApiError(401, 'unauthorized', '權杖無效或已過期，請重新配對');
         }
         return new Session($device['device_id'], $identity, $device['name'], $role, $role === 'driver' ? self::bindingOf($device) : null, $expiresAt,
-            null, self::activityOf($device));
+            null, self::activityOf($device), $device['mfa_at']);
     }
 
     /**
@@ -756,7 +793,7 @@ final class Api
         $role = Rules::isRole($device['role']) ? $device['role'] : 'viewer';
         return new Session(
             $device['device_id'], $device['identity'], $device['name'], $role, $role === 'driver' ? self::bindingOf($device) : null, $expiresAt,
-            ['kind' => $kind, 'until' => $until, 'csrf' => $csrf], self::activityOf($device),
+            ['kind' => $kind, 'until' => $until, 'csrf' => $csrf], self::activityOf($device), $device['mfa_at'],
         );
     }
 
@@ -1259,6 +1296,9 @@ final class Api
             if ($role !== 'driver') {
                 $binding = null;
             }
+            if ($role === 'admin' && $d['role'] !== 'admin') {
+                $this->twoStep->requireRecent($s);
+            }
             if ($d['role'] === 'admin' && $role !== 'admin' && $d['revoked_at'] === null && $this->repo->countOtherAdmins($id, Util::nowMs()) === 0) {
                 throw new ApiError(409, 'last_admin', '最後一位可以使用的管理員不能降級');
             }
@@ -1327,6 +1367,9 @@ final class Api
         }
         $ttl = (int) $ttl;
         $label = is_string($body->label ?? null) ? Util::utf16Slice(Util::jsTrim($body->label), 100) : '';
+        if ($role === 'admin') {
+            $this->twoStep->requireRecent($s);
+        }
         $now = Util::nowMs();
         $expiresAt = $now + $ttl * 60 * 1000;
         for ($attempt = 1; ; $attempt++) {
@@ -1461,6 +1504,9 @@ final class Api
             throw ApiError::badRequest('source 不正確');
         }
         $pii = $this->req->query('pii') === '1';
+        if ($pii) {
+            $this->twoStep->requireRecent($s);
+        }
         $rows = $this->repo->listHistory($entity, $id, $before, $limit,
             $outcome === 'applied' || $outcome === 'notApplied' ? $outcome : null, $source === null || $source === '' ? null : $source);
         if ($pii) {

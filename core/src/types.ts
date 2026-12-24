@@ -59,6 +59,8 @@ export interface Session {
   web: WebSession | null;
   /** 主機上記錄的裝置活動（1.3.0）：用來判斷要不要更新。 */
   activity: { client: ClientInfo | null; lastSyncAt: number | null };
+  /** 這台裝置最近一次通過兩步驟驗證的時間（1.3.0）。 */
+  mfaAt: number | null;
 }
 
 /** 網頁管理的登入（docs/security-review.md §1）。 */
@@ -140,6 +142,8 @@ export interface ServerConfig {
   adminPath: string | null;
   /** 修改前後歷史保留的天數（1.2.0）：0 是不自動刪除（預設）；否則至少 30 天（docs/audit-history.md §4）。 */
   historyRetentionDays: number;
+  /** 暫時不要求兩步驟驗證（1.3.0）：驗證器與恢復碼都遺失時，由管理部署設定的人開啟（docs/two-step.md §5）。 */
+  totpDisabled: boolean;
 }
 
 export class ApiError extends Error {

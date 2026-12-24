@@ -3,7 +3,7 @@
 import type { SqlDb, SqlStatement } from '../../core/src/db.ts';
 import { handleRequest } from '../../core/src/handler.ts';
 import type { ServerConfig } from '../../core/src/types.ts';
-import { parseRetentionDays } from '../../core/src/util.ts';
+import { isOn, parseRetentionDays } from '../../core/src/util.ts';
 import { parseAdminPath } from '../../core/src/web.ts';
 
 interface Env {
@@ -15,6 +15,8 @@ interface Env {
   FD_ADMIN_PATH?: string;
   /** 修改前後歷史保留的天數（預設不自動刪除；至少 30 天）。 */
   FD_HISTORY_RETENTION_DAYS?: string;
+  /** `1`：暫時不要求兩步驟驗證（docs/two-step.md §5）。 */
+  FD_TOTP_DISABLED?: string;
 }
 
 class D1Db implements SqlDb {
@@ -79,6 +81,7 @@ export default {
       defaultName: env.FD_SERVER_NAME?.trim() || 'FleetDispatch Server',
       adminPath: admin.path,
       historyRetentionDays: retention.days,
+      totpDisabled: isOn(env.FD_TOTP_DISABLED),
     };
     return handleRequest(request, { db, config, clientIp: request.headers.get('CF-Connecting-IP') ?? '' });
   },

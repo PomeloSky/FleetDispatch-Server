@@ -55,6 +55,13 @@
 | `GET admin/web-sessions` | 管理員 | 有效的網頁登入；不含權杖 |
 | `POST admin/web-sessions/revoke-others` | 管理員 | 自己以外的網頁登入；不影響 App |
 | `DELETE admin/web-sessions/{id}` | 管理員 | 一個網頁登入；App 的配對回 `404` |
+| `GET admin/totp` | 管理員 | 兩步驟驗證的狀態與驗證器名稱；不含密鑰與恢復碼 |
+| `POST admin/totp/verify` | 管理員 | 這台裝置的敏感操作再驗證 |
+| `POST admin/totp/authenticators` | 管理員 | 登記驗證器；密鑰只在這個回應出現一次 |
+| `POST admin/totp/authenticators/{id}/confirm` | 管理員 | 只有登記的那台裝置；第一個驗證器的回應含恢復碼（只出現一次） |
+| `POST admin/totp/authenticators/{id}/remove` | 管理員 | 需要驗證碼或恢復碼；最後一個不能移除 |
+| `POST admin/totp/recovery-codes` | 管理員 | 需要驗證碼或恢復碼；舊的恢復碼全部失效 |
+| `POST admin/totp/disable` | 管理員 | 需要驗證碼或恢復碼 |
 
 ## 3. 每一種資料（物件層級）
 

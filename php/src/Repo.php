@@ -11,7 +11,7 @@ namespace FleetDispatch;
 final class Repo
 {
     private const RECORD_COLUMNS = 'entity, id, seq, modified_at, deleted, payload, driver_uuid, driver_name, requester_device, vehicle_plate, created_by, revision';
-    private const DEVICE_COLUMNS = 'device_id, name, platform, role, driver_uuid, driver_name, token_hash, token_expires_at, paired_at, last_seen_at, revoked_at, identity, web_session, session_until, client_version, client_os, last_sync_at, last_write_at';
+    private const DEVICE_COLUMNS = 'device_id, name, platform, role, driver_uuid, driver_name, token_hash, token_expires_at, paired_at, last_seen_at, revoked_at, identity, web_session, session_until, client_version, client_os, last_sync_at, last_write_at, mfa_at';
     /** 可以使用的管理員（參數：現在的時間）。 */
     private const USABLE_ADMIN = "role = 'admin' AND revoked_at IS NULL AND token_hash IS NOT NULL AND token_expires_at > ?";
     private const CODE_COLUMNS = 'id, code_hash, role, driver_uuid, driver_name, label, created_by, created_at, expires_at, used_at';
@@ -79,6 +79,7 @@ final class Repo
             'client_os' => self::nstr($r['client_os']),
             'last_sync_at' => self::nint($r['last_sync_at']),
             'last_write_at' => self::nint($r['last_write_at']),
+            'mfa_at' => self::nint($r['mfa_at']),
         ];
     }
 
@@ -152,7 +153,7 @@ final class Repo
      *
      * `web`：網頁管理以 Cookie 登入（1.2.0）的種類與期限；App 是 null。
      *
-     * @param array{id: string, name: string, platform: string, role: string, binding: array{driverUuid: string, driverName: string}|null, tokenHash: string, expiresAt: int, web?: array{kind: string, until: int}|null} $d
+     * @param array{id: string, name: string, platform: string, role: string, binding: array{driverUuid: string, driverName: string}|null, tokenHash: string, expiresAt: int, web?: array{kind: string, until: int}|null, mfaAt?: int|null} $d
      */
     public function saveDevice(bool $exists, array $d, int $now): void
     {
@@ -164,16 +165,16 @@ final class Repo
         if ($exists) {
             $this->db->run(
                 'UPDATE fd_devices SET name = ?, platform = ?, role = ?, driver_uuid = ?, driver_name = ?, token_hash = ?, token_expires_at = ?,
-                   paired_at = ?, last_seen_at = ?, revoked_at = NULL, identity = ?, web_session = ?, session_until = ? WHERE device_id = ?',
-                [$d['name'], $d['platform'], $d['role'], $uuid, $name, $d['tokenHash'], $d['expiresAt'], $now, $now, $identity, $webKind, $webUntil, $d['id']],
+                   paired_at = ?, last_seen_at = ?, revoked_at = NULL, identity = ?, web_session = ?, session_until = ?, mfa_at = ? WHERE device_id = ?',
+                [$d['name'], $d['platform'], $d['role'], $uuid, $name, $d['tokenHash'], $d['expiresAt'], $now, $now, $identity, $webKind, $webUntil, $d['mfaAt'] ?? null, $d['id']],
             );
             return;
         }
         $this->db->run(
             'INSERT INTO fd_devices (device_id, name, platform, role, driver_uuid, driver_name, token_hash, token_expires_at, paired_at, last_seen_at, revoked_at, identity,
-                web_session, session_until)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)',
-            [$d['id'], $d['name'], $d['platform'], $d['role'], $uuid, $name, $d['tokenHash'], $d['expiresAt'], $now, $now, $identity, $webKind, $webUntil],
+                web_session, session_until, mfa_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)',
+            [$d['id'], $d['name'], $d['platform'], $d['role'], $uuid, $name, $d['tokenHash'], $d['expiresAt'], $now, $now, $identity, $webKind, $webUntil, $d['mfaAt'] ?? null],
         );
     }
 
@@ -245,6 +246,107 @@ final class Repo
     {
         $r = $this->db->first('SELECT COUNT(*) AS n, MIN(at) AS oldest FROM fd_attempts WHERE ip = ? AND at > ?', [$ip, $since]);
         return ['count' => (int) ($r['n'] ?? 0), 'oldest' => self::nint($r['oldest'] ?? null)];
+    }
+
+    public function addAttempt(string $key, int $now): void
+    {
+        $this->db->run('INSERT INTO fd_attempts (ip, at) VALUES (?, ?)', [$key, $now]);
+    }
+
+    public function clearAttempts(string $key): void
+    {
+        $this->db->run('DELETE FROM fd_attempts WHERE ip = ?', [$key]);
+    }
+
+    // ───────── 兩步驟驗證（1.3.0） ─────────
+
+    /** 這台裝置最近一次通過兩步驟驗證的時間。 */
+    public function setMfaAt(string $deviceId, int $at): void
+    {
+        $this->db->run('UPDATE fd_devices SET mfa_at = ? WHERE device_id = ?', [$at, $deviceId]);
+    }
+
+    public function totpEnabled(): bool
+    {
+        return $this->db->first('SELECT 1 AS x FROM fd_totp WHERE confirmed_at IS NOT NULL LIMIT 1') !== null;
+    }
+
+    /**
+     * @param array<string, mixed> $r
+     * @return array{id: string, label: string, secret: string, confirmed_at: int|null, last_used_at: int|null}
+     */
+    private static function totp(array $r): array
+    {
+        return [
+            'id' => (string) $r['id'], 'label' => (string) $r['label'], 'secret' => (string) $r['secret'],
+            'confirmed_at' => self::nint($r['confirmed_at']), 'last_used_at' => self::nint($r['last_used_at']),
+        ];
+    }
+
+    /**
+     * 已完成設定的驗證器。
+     *
+     * @return list<array{id: string, label: string, secret: string, confirmed_at: int|null, last_used_at: int|null}>
+     */
+    public function listTotp(): array
+    {
+        return array_map(self::totp(...), $this->db->all('SELECT * FROM fd_totp WHERE confirmed_at IS NOT NULL ORDER BY confirmed_at, id'));
+    }
+
+    /** 登記一個還沒生效的驗證器；同一台裝置之前沒完成的、以及已經逾時的一併刪除。 */
+    public function createTotp(string $id, string $label, string $secret, string $createdBy, int $now, int $pendingMs): void
+    {
+        $this->db->run('DELETE FROM fd_totp WHERE confirmed_at IS NULL AND (created_by = ? OR created_at < ?)', [$createdBy, $now - $pendingMs]);
+        $this->db->run('INSERT INTO fd_totp (id, label, secret, created_by, created_at) VALUES (?, ?, ?, ?, ?)', [$id, $label, $secret, $createdBy, $now]);
+    }
+
+    /** @return array{id: string, label: string, secret: string, confirmed_at: int|null, last_used_at: int|null}|null */
+    public function pendingTotp(string $id, string $createdBy, int $since): ?array
+    {
+        $r = $this->db->first('SELECT * FROM fd_totp WHERE id = ? AND created_by = ? AND confirmed_at IS NULL AND created_at > ?', [$id, $createdBy, $since]);
+        return $r === null ? null : self::totp($r);
+    }
+
+    public function confirmTotp(string $id, int $step, int $now): bool
+    {
+        return $this->db->run('UPDATE fd_totp SET confirmed_at = ?, last_step = ?, last_used_at = ? WHERE id = ? AND confirmed_at IS NULL', [$now, $step, $now, $id]) > 0;
+    }
+
+    /** 用掉一個時間區間的驗證碼：同一組（或更早的）不能再用。 */
+    public function useTotp(string $id, int $step, int $now): bool
+    {
+        return $this->db->run('UPDATE fd_totp SET last_step = ?, last_used_at = ? WHERE id = ? AND confirmed_at IS NOT NULL AND last_step < ?', [$step, $now, $id, $step]) > 0;
+    }
+
+    public function deleteTotp(string $id): void
+    {
+        $this->db->run('DELETE FROM fd_totp WHERE id = ?', [$id]);
+    }
+
+    /** 停用：移除全部驗證器與恢復碼。 */
+    public function clearTotp(): void
+    {
+        $this->db->run('DELETE FROM fd_totp');
+        $this->db->run('DELETE FROM fd_recovery_codes');
+    }
+
+    public function recoveryCodesLeft(): int
+    {
+        return (int) $this->db->value('SELECT COUNT(*) FROM fd_recovery_codes WHERE used_at IS NULL');
+    }
+
+    /** @param list<string> $hashes */
+    public function replaceRecoveryCodes(array $hashes, int $now): void
+    {
+        $this->db->run('DELETE FROM fd_recovery_codes');
+        foreach ($hashes as $h) {
+            $this->db->run('INSERT INTO fd_recovery_codes (code_hash, created_at) VALUES (?, ?)', [$h, $now]);
+        }
+    }
+
+    public function useRecoveryCode(string $hash, int $now): bool
+    {
+        return $this->db->run('UPDATE fd_recovery_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL', [$now, $hash]) > 0;
     }
 
     // ───────── 配對碼 ─────────

@@ -90,7 +90,7 @@ test('1.1.0 的資料庫升級到目前版本：先備份、資料不變、版�
     };
 
     // 1.1.0 的資料庫
-    const old = new DatabaseSync(join(dir, 'fleetdispatch.sqlite'));
+    const old = new DatabaseSync(join(dir, 'fleetdispatch.sqlite'), { timeout: 5000 });
     for (const sql of SCHEMA_V1) old.exec(sql);
     const now = Date.now();
     const meta = old.prepare('INSERT INTO fd_meta (k, v) VALUES (?, ?)');
@@ -125,10 +125,10 @@ test('1.1.0 的資料庫升級到目前版本：先備份、資料不變、版�
     assert.match(srv.log(), /升級前的備份/);
     const backups = readdirSync(dir).filter((f) => f.startsWith('fleetdispatch.sqlite.before-v4-') && f.endsWith('.bak'));
     assert.equal(backups.length, 1, '升級前自動備份');
-    const copy = new DatabaseSync(join(dir, backups[0]), { readOnly: true });
+    const copy = new DatabaseSync(join(dir, backups[0]), { readOnly: true, timeout: 5000 });
     assert.equal(copy.prepare(`SELECT v FROM fd_meta WHERE k = 'schema'`).get().v, '1', '備份是升級前的內容');
     copy.close();
-    const after = new DatabaseSync(join(dir, 'fleetdispatch.sqlite'), { readOnly: true });
+    const after = new DatabaseSync(join(dir, 'fleetdispatch.sqlite'), { readOnly: true, timeout: 5000 });
     const web = after.prepare(`SELECT token_expires_at, web_session, session_until FROM fd_devices WHERE device_id = ?`).get(legacyWeb);
     assert.ok(Number(web.token_expires_at) <= Date.now() + 30 * 86400000 && Number(web.token_expires_at) > now + 29 * 86400000, '1.1 的網頁權杖最多再用 30 天');
     assert.equal(web.web_session, null);

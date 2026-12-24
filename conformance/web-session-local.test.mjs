@@ -74,7 +74,7 @@ for (const [variant, start] of Object.entries(VARIANTS)) {
         const text = await res.text();
         return { status: res.status, json: text ? JSON.parse(text) : null, cookies: res.headers.getSetCookie() };
       };
-      const db = new DatabaseSync(join(dir, 'fleetdispatch.sqlite'));
+      const db = new DatabaseSync(join(dir, 'fleetdispatch.sqlite'), { timeout: 5000 });
       db.exec('PRAGMA busy_timeout = 5000');
       const row = (id) => db.prepare('SELECT * FROM fd_devices WHERE device_id = ?').get(id);
       const set = (id, fields) => {

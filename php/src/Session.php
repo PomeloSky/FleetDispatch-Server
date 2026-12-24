@@ -26,6 +26,8 @@ final class Session
         public readonly int $tokenExpiresAt,
         public readonly ?array $web = null,
         public readonly array $activity = ['client' => null, 'lastSyncAt' => null],
+        /** 這台裝置最近一次通過兩步驟驗證的時間（1.3.0）。 */
+        public readonly ?int $mfaAt = null,
     ) {
     }
 }

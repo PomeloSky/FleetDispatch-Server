@@ -44,6 +44,7 @@ const V4_COLUMNS: [string, string, string][] = [
   ['fd_devices', 'client_os', 'TEXT'],
   ['fd_devices', 'last_sync_at', 'INTEGER'],
   ['fd_devices', 'last_write_at', 'INTEGER'],
+  ['fd_devices', 'mfa_at', 'INTEGER'],
   ['fd_audit', 'outcome', `TEXT NOT NULL DEFAULT 'ok'`],
 ];
 
@@ -81,7 +82,7 @@ export const SCHEMA: string[] = [
     driver_uuid TEXT, driver_name TEXT, token_hash TEXT, token_expires_at INTEGER,
     paired_at INTEGER NOT NULL, last_seen_at INTEGER, revoked_at INTEGER, identity TEXT,
     web_session TEXT, session_until INTEGER,
-    client_version TEXT, client_os TEXT, last_sync_at INTEGER, last_write_at INTEGER)`,
+    client_version TEXT, client_os TEXT, last_sync_at INTEGER, last_write_at INTEGER, mfa_at INTEGER)`,
   `CREATE UNIQUE INDEX IF NOT EXISTS fd_devices_token ON fd_devices (token_hash)`,
   `CREATE TABLE IF NOT EXISTS fd_pairing_codes (
     id TEXT PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, role TEXT NOT NULL, driver_uuid TEXT, driver_name TEXT,
@@ -131,6 +132,7 @@ export interface DeviceRow {
   /** 最近一次讀取（快照、增量）與寫入（事件套用）的時間（1.3.0；升級前的紀錄是 NULL）。 */
   last_sync_at: number | null;
   last_write_at: number | null;
+  mfa_at: number | null;
 }
 
 export interface CodeRow {
@@ -157,6 +159,18 @@ export interface AuditRow {
   summary: string;
   /** 操作的結果（1.3.0）：`ok`、`failed`。 */
   outcome: string;
+}
+
+/** 兩步驟驗證的驗證器（1.3.0）。 */
+export interface TotpRow {
+  id: string;
+  label: string;
+  secret: string;
+  created_by: string;
+  created_at: number;
+  confirmed_at: number | null;
+  last_step: number;
+  last_used_at: number | null;
 }
 
 /** 稽核紀錄的篩選（1.3.0）；null 表示不限。 */
@@ -470,6 +484,11 @@ export class Repo {
     await this.db.run(`UPDATE fd_devices SET last_seen_at = ?, token_expires_at = ? WHERE device_id = ?`, [now, expiresAt, id]);
   }
 
+  /** 這台裝置最近一次通過兩步驟驗證的時間（1.3.0）。 */
+  async setMfaAt(id: string, at: number | null): Promise<void> {
+    await this.db.run(`UPDATE fd_devices SET mfa_at = ? WHERE device_id = ?`, [at, id]);
+  }
+
   /** 裝置活動（1.3.0）：App 版本與系統、最近的同步與寫入時間。只更新有給的欄位。 */
   async recordActivity(id: string, a: { client?: ClientInfo | null; syncAt?: number; writeAt?: number }): Promise<void> {
     const sets: string[] = [];
@@ -499,6 +518,8 @@ export class Repo {
     device: {
       id: string; name: string; platform: string; role: Role; binding: DriverBinding | null; tokenHash: string; expiresAt: number;
       web?: { kind: string; until: number } | null;
+      /** 這次配對通過兩步驟驗證的時間；沒有時 null（重新配對不沿用之前的）。 */
+      mfaAt?: number | null;
     },
     now: number,
     codeHash: string | null,
@@ -506,17 +527,19 @@ export class Repo {
     const values = [
       device.id, device.name, device.platform, device.role, device.binding?.driverUuid ?? null, device.binding?.driverName ?? null,
       device.tokenHash, device.expiresAt, now, now, crypto.randomUUID().toUpperCase(), device.web?.kind ?? null, device.web?.until ?? null,
+      device.mfaAt ?? null,
     ];
     const columns = `(device_id, name, platform, role, driver_uuid, driver_name, token_hash, token_expires_at, paired_at, last_seen_at, revoked_at, identity,
-              web_session, session_until)`;
+              web_session, session_until, mfa_at)`;
     const conflict = `ON CONFLICT (device_id) DO UPDATE SET name = excluded.name, platform = excluded.platform, role = excluded.role,
               driver_uuid = excluded.driver_uuid, driver_name = excluded.driver_name, token_hash = excluded.token_hash,
               token_expires_at = excluded.token_expires_at, paired_at = excluded.paired_at, last_seen_at = excluded.last_seen_at, revoked_at = NULL,
-              identity = excluded.identity, web_session = excluded.web_session, session_until = excluded.session_until`;
+              identity = excluded.identity, web_session = excluded.web_session, session_until = excluded.session_until,
+              mfa_at = excluded.mfa_at`;
     if (codeHash === null) {
       const r = await this.db.run(
         `INSERT INTO fd_devices ${columns}
-            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?
             WHERE NOT EXISTS (SELECT 1 FROM fd_devices WHERE ${Repo.USABLE_ADMIN})
             ${conflict}`,
         [...values, now],
@@ -525,7 +548,7 @@ export class Repo {
     }
     const upsert: SqlStatement = {
       sql: `INSERT INTO fd_devices ${columns}
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
             ${conflict}`,
       params: values,
     };
@@ -628,6 +651,77 @@ export class Repo {
       [ip, since],
     );
     return { count: row ? Number(row.n) : 0, oldest: row?.oldest === null || row?.oldest === undefined ? null : Number(row.oldest) };
+  }
+
+  /** 先登記一次嘗試再檢查（1.3.0）：同時送出很多請求時也不會超過次數。達到上限時回傳 false。 */
+  async reserveAttempt(key: string, now: number, windowMs: number, max: number): Promise<boolean> {
+    const r = await this.db.run(
+      `INSERT INTO fd_attempts (ip, at) SELECT ?, ? WHERE (SELECT COUNT(*) FROM fd_attempts WHERE ip = ? AND at > ?) < ?`,
+      [key, now, key, now - windowMs, max],
+    );
+    return r.changes > 0;
+  }
+
+  async clearAttempts(key: string): Promise<void> {
+    await this.db.run(`DELETE FROM fd_attempts WHERE ip = ?`, [key]);
+  }
+
+  // ───────── 兩步驟驗證（1.3.0） ─────────
+
+  async totpEnabled(): Promise<boolean> {
+    return (await this.db.first(`SELECT 1 AS x FROM fd_totp WHERE confirmed_at IS NOT NULL LIMIT 1`)) !== null;
+  }
+
+  /** 已完成設定的驗證器。 */
+  async listTotp(): Promise<TotpRow[]> {
+    return this.db.all<TotpRow>(`SELECT * FROM fd_totp WHERE confirmed_at IS NOT NULL ORDER BY confirmed_at, id`);
+  }
+
+  /** 登記一個還沒生效的驗證器；同一台裝置之前沒完成的、以及已經逾時的一併刪除。 */
+  async createTotp(row: { id: string; label: string; secret: string; createdBy: string }, now: number, pendingMs: number): Promise<void> {
+    await this.db.batch([
+      { sql: `DELETE FROM fd_totp WHERE confirmed_at IS NULL AND (created_by = ? OR created_at < ?)`, params: [row.createdBy, now - pendingMs] },
+      { sql: `INSERT INTO fd_totp (id, label, secret, created_by, created_at) VALUES (?, ?, ?, ?, ?)`, params: [row.id, row.label, row.secret, row.createdBy, now] },
+    ]);
+  }
+
+  async pendingTotp(id: string, createdBy: string, since: number): Promise<TotpRow | null> {
+    return this.db.first<TotpRow>(`SELECT * FROM fd_totp WHERE id = ? AND created_by = ? AND confirmed_at IS NULL AND created_at > ?`, [id, createdBy, since]);
+  }
+
+  async confirmTotp(id: string, step: number, now: number): Promise<boolean> {
+    return (await this.db.run(`UPDATE fd_totp SET confirmed_at = ?, last_step = ?, last_used_at = ? WHERE id = ? AND confirmed_at IS NULL`, [now, step, now, id])).changes > 0;
+  }
+
+  /** 用掉一個時間區間的驗證碼：同一組（或更早的）不能再用。 */
+  async useTotp(id: string, step: number, now: number): Promise<boolean> {
+    return (await this.db.run(`UPDATE fd_totp SET last_step = ?, last_used_at = ? WHERE id = ? AND confirmed_at IS NOT NULL AND last_step < ?`, [step, now, id, step])).changes > 0;
+  }
+
+  /** 移除一個驗證器；它是最後一個時不移除（回傳 false）。 */
+  async removeTotp(id: string): Promise<boolean> {
+    return (await this.db.run(
+      `DELETE FROM fd_totp WHERE id = ? AND confirmed_at IS NOT NULL AND (SELECT COUNT(*) FROM fd_totp WHERE confirmed_at IS NOT NULL AND id != ?) > 0`, [id, id])).changes > 0;
+  }
+
+  /** 停用：移除全部驗證器與恢復碼。 */
+  async clearTotp(): Promise<void> {
+    await this.db.batch([{ sql: `DELETE FROM fd_totp` }, { sql: `DELETE FROM fd_recovery_codes` }]);
+  }
+
+  async recoveryCodesLeft(): Promise<number> {
+    return Number((await this.db.first<{ n: number }>(`SELECT COUNT(*) AS n FROM fd_recovery_codes WHERE used_at IS NULL`))?.n ?? 0);
+  }
+
+  async replaceRecoveryCodes(hashes: string[], now: number): Promise<void> {
+    await this.db.batch([
+      { sql: `DELETE FROM fd_recovery_codes` },
+      ...hashes.map((h) => ({ sql: `INSERT INTO fd_recovery_codes (code_hash, created_at) VALUES (?, ?)`, params: [h, now] })),
+    ]);
+  }
+
+  async useRecoveryCode(hash: string, now: number): Promise<boolean> {
+    return (await this.db.run(`UPDATE fd_recovery_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL`, [now, hash])).changes > 0;
   }
 
   // ───────── 配對碼 ─────────

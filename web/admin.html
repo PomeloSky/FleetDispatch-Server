@@ -99,6 +99,12 @@
   .field > label, .field > .label { font-weight: 600; font-size: 14px; }
   .field .hint { color: var(--muted); font-size: 13px; }
   input[type="text"], input[type="password"], select { width: 100%; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--line); background: var(--sunken); }
+  input.otp { letter-spacing: 0.2em; max-width: 16em; }
+  .enroll { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 16px; align-items: center; }
+  svg.qr { width: 200px; height: 200px; border-radius: 10px; }
+  code.secret { font-family: var(--mono); font-size: 15px; overflow-wrap: anywhere; }
+  ul.recovery { list-style: none; margin: 0; padding: 12px; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; border: 1px solid var(--line); border-radius: 10px; font-family: var(--mono); font-size: 16px; }
+  @media (max-width: 560px) { .enroll { grid-template-columns: minmax(0, 1fr); justify-items: center; } }
   input.code { font-family: var(--mono); font-size: 20px; letter-spacing: 0.12em; text-transform: uppercase; }
   select.inline { width: auto; min-width: 120px; padding: 5px 8px; }
   .check { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; }
