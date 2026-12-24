@@ -37,7 +37,11 @@
   .muted { color: var(--muted); }
   .boot { padding: 48px 16px; text-align: center; color: var(--muted); }
 
-  .shell { max-width: 1120px; margin: 0 auto; padding-inline: 16px; padding-block: 0 56px; }
+  .shell { max-width: 1120px; margin: 0 auto; padding-block: 0 calc(56px + env(safe-area-inset-bottom, 0px));
+           padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  .skip { position: absolute; left: 16px; top: -80px; z-index: 11; }
+  .skip:focus { top: 8px; }
+  main:focus { outline: none; }
   header.top { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; padding-block: 18px 12px; }
   .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
   .brand svg { flex: none; }
@@ -149,7 +153,7 @@
   nav.side .badge { display: inline-block; min-width: 1.4em; margin-left: 6px; padding: 0 6px; border-radius: 999px; background: var(--warn-soft); color: var(--warn); font-size: 12px; text-align: center; }
   @media (min-width: 960px) {
     .layout { grid-template-columns: 210px minmax(0, 1fr); }
-    nav.side { flex-direction: column; overflow: visible; border-bottom: 0; border-right: 1px solid var(--line); padding-right: 12px; margin-bottom: 0; align-self: start; position: sticky; top: 12px; }
+    nav.side { flex-direction: column; overflow: visible; border-bottom: 0; border-right: 1px solid var(--line); padding-right: 12px; margin-bottom: 0; align-self: start; position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow-y: auto; }
     nav.side a { border-bottom: 0; border-left: 3px solid transparent; border-radius: 0 8px 8px 0; }
     nav.side a[aria-current="page"] { border-left-color: var(--accent); background: var(--accent-soft); }
   }
@@ -181,9 +185,9 @@
   .muted.small, .small { font-size: 13px; }
   .bar { height: 8px; border-radius: 4px; background: var(--accent); min-width: 2px; }
   .barcell { width: 40%; }
-  dialog { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--ink); padding: 0; width: min(720px, calc(100vw - 32px)); max-height: calc(100vh - 32px); }
+  dialog { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--ink); padding: 0; width: min(720px, calc(100vw - 32px)); max-height: calc(100vh - 32px); max-height: calc(100dvh - 16px); }
   dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
-  dialog .dlg { display: grid; gap: 14px; padding: 20px; max-height: calc(100vh - 34px); overflow: auto; }
+  dialog .dlg { display: grid; gap: 14px; padding: 20px; max-height: calc(100vh - 34px); max-height: calc(100dvh - 18px); overflow: auto; }
   dialog h2 { margin: 0; font-size: 18px; }
   table.diff td.before { color: var(--danger); text-decoration: line-through; text-decoration-thickness: 1px; }
   table.diff td.after { color: var(--ok); }
@@ -203,9 +207,35 @@
     dl.facts dd + dt { margin-top: 8px; }
     .stat .v { font-size: 20px; }
     .opt { display: none; }
-    .tablewrap table { min-width: 480px; }
+    /* 表格改成一筆一張卡片：欄位名稱在左、值在右；標題列只留下排序按鈕 */
+    table.cards, table.cards thead, table.cards tbody, table.cards tr, table.cards td { display: block; }
+    table.cards thead tr { display: flex; flex-wrap: wrap; gap: 0 14px; padding: 0 12px; background: var(--sunken); border-bottom: 1px solid var(--line); }
+    table.cards th { display: none; padding: 0; border: 0; background: none; }
+    table.cards th:has(button.sort) { display: block; }
+    table.cards thead:not(:has(button.sort)) { display: none; }
+    table.cards tbody tr { padding: 10px 12px; border-bottom: 1px solid var(--line); }
+    table.cards tbody tr:last-child { border-bottom: 0; }
+    table.cards td { border: 0; padding: 4px 0; min-width: 0; max-width: none; white-space: normal; overflow: visible; overflow-wrap: anywhere; }
+    table.cards td[data-label] { position: relative; padding-left: 7em; min-height: 30px; }
+    table.cards td[data-label]::before { content: attr(data-label); position: absolute; left: 0; top: 5px; width: 7em; color: var(--muted); font-family: var(--font); font-size: 13px; }
+    table.cards td:has(> select)::before { top: 14px; }
+    table.cards td.opt, table.cards td:empty { display: none; }
+    table.cards td select, table.cards td input { width: 100%; max-width: 100%; }
+    table.cards .barcell { width: auto; }
     .filters .wide { grid-column: auto; }
     dialog { width: calc(100vw - 16px); }
+  }
+  /* 觸控裝置與手機寬度：按鈕、欄位至少 44px 高；欄位的字至少 16px，iOS 才不會在輸入時放大畫面 */
+  @media (pointer: coarse), (max-width: 640px) {
+    .btn, .btn.small, .seg button, .reasons button { min-height: 44px; }
+    .btn.small, .seg button, .reasons button { padding-inline: 14px; }
+    input[type], select, select.inline, textarea { min-height: 44px; font-size: 16px; }
+    input[type="checkbox"], input[type="radio"] { min-height: 0; width: 22px; height: 22px; flex: none; }
+    .check { min-height: 44px; align-items: center; }
+    .check input { margin-top: 0; }
+    .subtabs a, nav.side a, th button.sort { min-height: 44px; display: inline-flex; align-items: center; }
+    details > summary, details.filterbox > summary { padding-block: 11px; }
+    a.rowlink { display: inline-block; padding-block: 10px; }
   }
   @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; transition: none !important; } }
 </style>
