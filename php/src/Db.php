@@ -375,7 +375,8 @@ final class Db
 
     /**
      * 結構遷移（1.2.0 起）：逐步升級，每一步都可以重複執行，完成後才更新版本。
-     * - SQLite：升級前先以 VACUUM INTO 備份資料庫檔案；整步在 BEGIN IMMEDIATE 的交易中（DDL 可回滾）。
+     * - SQLite：以檔案鎖讓同時進來的請求只有一個備份與升級，其他的等它完成；升級前先以 VACUUM INTO 備份資料庫檔案；
+     *   整步在 BEGIN IMMEDIATE 的交易中（DDL 可回滾）。
      * - MySQL：DDL 會自動提交，以 GET_LOCK 避免兩個請求同時遷移，並逐項檢查是否已完成；升級前請自行備份（mysqldump）。
      */
     private function migrate(string $schemaDir): void
@@ -385,15 +386,22 @@ final class Db
             return;
         }
         if ($this->driver === 'sqlite') {
-            $this->backupSqlite($from);
-            $this->pdo->exec('BEGIN IMMEDIATE');
-            try {
-                $this->migrateSteps($schemaDir);
-                $this->pdo->exec('COMMIT');
-            } catch (\Throwable $e) {
-                $this->pdo->exec('ROLLBACK');
-                throw $e;
-            }
+            $this->exclusively(function () use ($schemaDir): void {
+                // 等到鎖之後重新讀取：前一個請求可能已經完成（備份必須是升級前的內容）
+                $from = $this->schemaVersion();
+                if ($from >= self::SCHEMA_VERSION) {
+                    return;
+                }
+                $this->backupSqlite($from);
+                $this->pdo->exec('BEGIN IMMEDIATE');
+                try {
+                    $this->migrateSteps($schemaDir);
+                    $this->pdo->exec('COMMIT');
+                } catch (\Throwable $e) {
+                    $this->pdo->exec('ROLLBACK');
+                    throw $e;
+                }
+            });
             return;
         }
         if ((int) $this->value("SELECT GET_LOCK('fleetdispatch_migrate', 30)") !== 1) {
@@ -403,6 +411,33 @@ final class Db
             $this->migrateSteps($schemaDir);
         } finally {
             $this->value("SELECT RELEASE_LOCK('fleetdispatch_migrate')");
+        }
+    }
+
+    /** SQLite 資料庫的檔案路徑；記憶體資料庫與 file: 網址是 null。 */
+    private function sqliteFile(): ?string
+    {
+        $path = $this->sqlitePath;
+        return $path === null || $path === '' || $path === ':memory:' || str_starts_with($path, 'file:') ? null : $path;
+    }
+
+    /** 同一個 SQLite 資料庫同時只有一個請求執行 $fn（`<資料庫>.upgrade.lock`，完成後刪除）；主機不支援檔案鎖時直接執行。 */
+    private function exclusively(callable $fn): void
+    {
+        $file = $this->sqliteFile();
+        $lock = $file === null ? false : @fopen($file . '.upgrade.lock', 'c');
+        if ($lock !== false) {
+            @flock($lock, LOCK_EX);
+        }
+        try {
+            $fn();
+        } finally {
+            if ($lock !== false) {
+                // 先刪除再放開：等在這個鎖的請求會看到新的版本，不會再升級一次
+                @unlink($file . '.upgrade.lock');
+                @flock($lock, LOCK_UN);
+                fclose($lock);
+            }
         }
     }
 
@@ -575,12 +610,22 @@ final class Db
     /** SQLite：升級前把資料庫複製一份（與資料庫同一個資料夾，已禁止從網站存取）。 */
     private function backupSqlite(int $from): void
     {
-        $path = $this->sqlitePath;
-        if ($path === null || $path === '' || $path === ':memory:' || str_starts_with($path, 'file:')) {
+        $path = $this->sqliteFile();
+        if ($path === null) {
             return;
         }
         $target = $path . '.before-v' . self::SCHEMA_VERSION . '-' . gmdate('Y-m-d\\TH-i-s\\Z') . '.bak';
-        $this->pdo->exec("VACUUM INTO " . $this->pdo->quote($target));
+        // 先寫到唯一的暫存檔名，完成後才改成 .bak：中斷時不會留下看起來完整的備份
+        $partial = $target . '.' . bin2hex(random_bytes(6)) . '.tmp';
+        try {
+            $this->pdo->exec('VACUUM INTO ' . $this->pdo->quote($partial));
+            if (!@rename($partial, $target)) {
+                throw new SetupError('無法建立升級前的備份（請檢查資料庫所在資料夾的權限）');
+            }
+        } catch (\Throwable $e) {
+            @unlink($partial);
+            throw $e;
+        }
         error_log("[fleetdispatch-server] 資料表將由版本 {$from} 升級到 " . self::SCHEMA_VERSION . "；升級前的備份：{$target}");
     }
 

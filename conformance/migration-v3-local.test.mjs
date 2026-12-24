@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { connect } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 
@@ -63,10 +64,13 @@ const VARIANTS = {
   php: { driver: 'sqlite', access: (dir) => sqliteAccess(join(dir, 'fleetdispatch.sqlite')), start: (dir, port) => startPhp(dir, port, `['dsn' => 'sqlite:${join(dir, 'fleetdispatch.sqlite')}']`) },
   mysql: { driver: 'mysql', access: mysqlAccess, start: (dir, port) => startPhp(dir, port, `['dsn' => '${DSN}', 'user' => '${MYSQL.user}', 'password' => '${MYSQL.password}']`) },
 };
-function startPhp(dir, port, db) {
+function startPhp(dir, port, db, workers = 1) {
   const config = join(dir, 'config.php');
   writeFileSync(config, `<?php\nreturn ['setup_token' => '${SETUP}', 'db' => ${db}, 'admin_path' => '/admin'];\n`);
-  return spawn('php', ['-S', `127.0.0.1:${port}`, 'php/public/index.php'], { env: { ...process.env, FD_PHP_CONFIG: config }, stdio: ['ignore', 'pipe', 'pipe'] });
+  return spawn('php', ['-S', `127.0.0.1:${port}`, 'php/public/index.php'], { env: { ...process.env, FD_PHP_CONFIG: config, ...(workers > 1 ? { PHP_CLI_SERVER_WORKERS: String(workers) } : {}) },
+    // 多個工作程序時自成一個程序群組：PHP 8.1 結束主程序時不會一起結束工作程序，要整組停止
+    stdio: ['ignore', 'pipe', 'pipe'], detached: workers > 1,
+  });
 }
 
 async function withServer(variant, dir, fn) {
@@ -169,4 +173,128 @@ for (const [variant, { driver, access }] of Object.entries(VARIANTS)) {
       }
     });
   }
+}
+
+/** 清空並建立 1.2.0 的資料表與一位管理員（回傳他的權杖）。 */
+function seed(db, driver) {
+  if (driver === 'mysql') {
+    assert.match(MYSQL.name, /migrate|test/, 'FD_DB_NAME 必須是測試專用的資料庫（名稱含 migrate 或 test）');
+    const tables = db.all('SHOW TABLES').map((r) => Object.values(r)[0]);
+    if (tables.length) db.exec(tables.map((t) => [`DROP TABLE ${t}`]));
+  }
+  db.exec(statements(fixture(driver)).map((sql) => [sql]));
+  const now = Date.now();
+  const token = 'w'.repeat(43);
+  db.exec([
+    ...[['schema', '3'], ['seq', '0'], ['serverId', uuid()], ['name', '1.2 的主機'], ['createdAt', String(now)], ...(driver === 'sqlite' ? [['guard', '0']] : [])]
+      .map((kv) => ['INSERT INTO fd_meta (k, v) VALUES (?, ?)', kv]),
+    [`INSERT INTO fd_devices (device_id, name, platform, role, token_hash, token_expires_at, paired_at, last_seen_at, identity) VALUES (?, '管理員的手機', 'ios', 'admin', ?, ?, ?, ?, ?)`,
+      [uuid(), createHash('sha256').update(token).digest('hex'), now + 86400000, now, now, uuid()]],
+  ]);
+  return token;
+}
+
+for (const variant of ['php', 'mysql']) {
+  const { driver, access } = VARIANTS[variant];
+  const skip = !only.includes(variant) ? `FD_LOCAL_VARIANTS=${only.join(',')}` : !hasPhp ? '沒有 php 或 pdo_sqlite' : false;
+  test(`升級資料表時同時進來的請求都成功，只備份一次而且備份完整（${variant}）`, { skip }, async () => {
+    for (let round = 0; round < 3; round++) {
+      const dir = mkdtempSync(join(tmpdir(), 'fd-mig-par-'));
+      try {
+        const db = access(dir);
+        const token = seed(db, driver);
+        const port = 21500 + Math.floor(Math.random() * 400);
+        const dsn = driver === 'mysql' ? `['dsn' => '${DSN}', 'user' => '${MYSQL.user}', 'password' => '${MYSQL.password}']` : `['dsn' => 'sqlite:${join(dir, 'fleetdispatch.sqlite')}']`;
+        const child = startPhp(dir, port, dsn, 8);
+        let log = '';
+        child.stderr.on('data', (d) => (log += d));
+        child.stdout.on('data', (d) => (log += d));
+        try {
+          // 只等連接埠開啟，不先送請求：第一批請求就是同時送出的這些
+          for (let i = 0; i < 100; i++) {
+            if (await new Promise((r) => { const s = connect(port, '127.0.0.1', () => { s.destroy(); r(true); }); s.on('error', () => r(false)); })) break;
+            await new Promise((r) => setTimeout(r, 50));
+          }
+          const results = await Promise.all(Array.from({ length: 24 }, (_, i) => fetch(`http://127.0.0.1:${port}/api/v1/${i % 2 ? 'snapshot' : 'info'}`, { headers: { Authorization: `Bearer ${token}` } }).then((r) => r.status)));
+          assert.deepEqual(results, Array(24).fill(200), log);
+        } finally {
+          const done = new Promise((r) => child.once('exit', r));
+          process.kill(-child.pid, 'SIGKILL');
+          await done;
+        }
+        assert.equal(db.all(`SELECT v FROM fd_meta WHERE k = 'schema'`)[0].v, '4');
+        if (driver === 'sqlite') {
+          const files = readdirSync(dir).filter((f) => /before-v4|upgrade/.test(f));
+          assert.equal(files.length, 1, files.join('、'));
+          assert.match(files[0], /\.bak$/);
+          const old = sqliteAccess(join(dir, files[0]));
+          assert.equal(old.all('PRAGMA integrity_check')[0].integrity_check, 'ok');
+          assert.equal(old.all(`SELECT v FROM fd_meta WHERE k = 'schema'`)[0].v, '3');
+          assert.equal(old.all('SELECT * FROM fd_devices').length, 1);
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+}
+
+test('升級資料表時同時進來的請求都成功（Workers／Node 共用的程式，多個執行環境）', { skip: !only.includes('node') && 'FD_LOCAL_VARIANTS 沒有 node' }, async () => {
+  const { Repo } = await import('../core/src/db.ts');
+  const dir = mkdtempSync(join(tmpdir(), 'fd-mig-iso-'));
+  try {
+    const file = join(dir, 'fleetdispatch.sqlite');
+    seed(sqliteAccess(file), 'sqlite');
+    /** 與 D1 相同：每個操作都是非同步，batch 是一個交易；每個執行環境有自己的連線。 */
+    const isolate = () => {
+      const db = new DatabaseSync(file);
+      db.exec('PRAGMA busy_timeout = 5000');
+      const later = () => new Promise((r) => setImmediate(r));
+      return {
+        all: async (sql, p = []) => (await later(), db.prepare(sql).all(...p)),
+        first: async (sql, p = []) => (await later(), db.prepare(sql).get(...p) ?? null),
+        run: async (sql, p = []) => (await later(), { changes: Number(db.prepare(sql).run(...p).changes) }),
+        batch: async (list) => {
+          await later();
+          db.exec('BEGIN IMMEDIATE');
+          try {
+            const out = list.map((s) => ({ changes: Number(db.prepare(s.sql).run(...(s.params ?? [])).changes) }));
+            db.exec('COMMIT');
+            return out;
+          } catch (e) {
+            db.exec('ROLLBACK');
+            throw e;
+          }
+        },
+        close: () => db.close(),
+      };
+    };
+    const isolates = Array.from({ length: 6 }, isolate);
+    await Promise.all(isolates.map((db) => new Repo(db).init('x', Date.now())));
+    assert.equal(await new Repo(isolates[0]).schemaVersion(), 4);
+    isolates.forEach((db) => db.close());
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+for (const variant of ['node', 'php']) {
+  const skip = !only.includes(variant) ? `FD_LOCAL_VARIANTS=${only.join(',')}` : variant === 'php' && !hasPhp ? '沒有 php 或 pdo_sqlite' : false;
+  test(`裝置活動寫不進去時，已經套用的事件照常回報成功（${variant}）`, { skip }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fd-activity-'));
+    try {
+      const db = VARIANTS[variant].access(dir);
+      const token = seed(db, 'sqlite');
+      await withServer(variant, dir, async (call) => {
+        db.exec([[`CREATE TRIGGER fail_activity BEFORE UPDATE OF last_write_at, last_sync_at ON fd_devices BEGIN SELECT RAISE(ABORT, 'test'); END`]]);
+        const id = uuid();
+        const t = Date.now() / 1000 - APPLE - 1;
+        const r = await call('POST', 'events', token, { events: [{ id: uuid(), timestamp: t, actor: 'x', entity: 'part', operation: 'create', entityID: id, payloadJSON: JSON.stringify({ entityUUID: id, name: '機油', lastModifiedAt: t }) }] });
+        assert.deepEqual([r.status, r.json.results?.[0].status], [200, 'applied'], JSON.stringify(r.json));
+        assert.equal((await call('GET', 'snapshot', token)).json.snapshot.parts.length, 1);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 }

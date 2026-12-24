@@ -369,8 +369,20 @@ export class Repo {
   /**
    * 結構遷移（1.2.0 起）：依 fd_meta 的 schema 逐步升級。每一步都可以重複執行（中途失敗後重新啟動會再試），
    * 同一步的敘述在同一個交易內；完成後才更新版本。升級前請先備份（docs/migration.md）。
+   * 同時有另一個執行環境在升級時（Workers 的第一批請求），後到的會因為欄位已經存在而失敗：重新讀取版本再繼續。
    */
   async migrate(now: number = Date.now()): Promise<{ from: number; to: number }> {
+    const from = await this.schemaVersion();
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return { from, to: (await this.migrateSteps(now)).to };
+      } catch (e) {
+        if (attempt >= 5) throw e;
+      }
+    }
+  }
+
+  private async migrateSteps(now: number): Promise<{ from: number; to: number }> {
     const from = await this.schemaVersion();
     let v = from;
     if (v < 2) {
