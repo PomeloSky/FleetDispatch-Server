@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS fd_devices (
     driver_uuid TEXT, driver_name TEXT, token_hash TEXT, token_expires_at INTEGER,
     paired_at INTEGER NOT NULL, last_seen_at INTEGER, revoked_at INTEGER, identity TEXT,
     web_session TEXT, session_until INTEGER,
-    client_version TEXT, client_os TEXT, last_sync_at INTEGER, last_write_at INTEGER);
+    client_version TEXT, client_os TEXT, last_sync_at INTEGER, last_write_at INTEGER, mfa_at INTEGER);
 
 CREATE UNIQUE INDEX IF NOT EXISTS fd_devices_token ON fd_devices (token_hash);
 

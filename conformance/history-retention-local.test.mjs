@@ -76,7 +76,7 @@ async function scenario(variant, days) {
     assert.equal(admin.status, 200);
     const token = admin.json.token;
 
-    const db = new DatabaseSync(join(dir, 'fleetdispatch.sqlite'));
+    const db = new DatabaseSync(join(dir, 'fleetdispatch.sqlite'), { timeout: 5000 });
     db.exec('PRAGMA busy_timeout = 5000');
     const history = db.prepare(`INSERT INTO fd_record_history (at, entity, entity_id, event_id, operation, source, actor_device, actor_identity, actor_name,
       before_json, after_json, changed_fields, reason, seq, revision, outcome) VALUES (?, 'part', ?, NULL, 'create', 'app', NULL, NULL, '舊裝置', NULL, '{}', '[]', NULL, 0, 1, 'applied')`);

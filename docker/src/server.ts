@@ -12,7 +12,7 @@ import { SCHEMA_VERSION } from '../../core/src/db.ts';
 import { handleRequest, LIMITS } from '../../core/src/handler.ts';
 import type { ServerConfig } from '../../core/src/types.ts';
 import { SERVER_VERSION } from '../../core/src/version.ts';
-import { parseRetentionDays } from '../../core/src/util.ts';
+import { isOn, parseRetentionDays } from '../../core/src/util.ts';
 import { parseAdminPath } from '../../core/src/web.ts';
 
 class NodeSqliteDb implements SqlDb {
@@ -108,6 +108,7 @@ const config: ServerConfig = {
   defaultName: process.env.FD_SERVER_NAME?.trim() || 'FleetDispatch Server',
   adminPath: admin.path,
   historyRetentionDays: retention.days,
+  totpDisabled: isOn(process.env.FD_TOTP_DISABLED),
 };
 const dbFile = join(dataDir, 'fleetdispatch.sqlite');
 const db = new NodeSqliteDb(dbFile);

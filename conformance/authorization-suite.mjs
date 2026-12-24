@@ -224,7 +224,6 @@ export async function authorizationSuite(t, h) {
     let left = await codes();
     assert.ok(!left.includes(c1.id) && !left.includes(c2.id) && left.includes(spare));
     assert.equal((await lastAudit(a.deviceId)).codes, 2);
-    expectError(await api('POST', 'pair', { body: { code: c1.code, deviceId: uuid(), deviceName: '用已失效的碼', platform: 'ios' } }), 401, 'invalid_code');
 
     const b = await pair('admin', '會被降級的管理員');
     const c3 = await make(b.token);

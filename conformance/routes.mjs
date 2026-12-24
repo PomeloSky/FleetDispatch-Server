@@ -35,4 +35,11 @@ export const ROUTES = [
   ['admin/web-sessions/revoke-others', { POST: 'admin' }],
   ['admin/web-sessions/*', { DELETE: 'admin' }],
   ['admin/audit/export', { GET: 'admin' }],
+  ['admin/totp', { GET: 'admin' }],
+  ['admin/totp/verify', { POST: 'admin' }],
+  ['admin/totp/authenticators', { POST: 'admin' }],
+  ['admin/totp/authenticators/*/confirm', { POST: 'admin' }],
+  ['admin/totp/authenticators/*/remove', { POST: 'admin' }],
+  ['admin/totp/recovery-codes', { POST: 'admin' }],
+  ['admin/totp/disable', { POST: 'admin' }],
 ];

@@ -29,7 +29,7 @@ export const isUsable = (d: DeviceRow, now: number): boolean =>
 /** `GET /admin/health`（只讀取，不改資料） */
 export async function health(repo: Repo, config: ServerConfig) {
   const now = nowMs();
-  const [db, schemaVersion, createdAt, counts, history, audit, processed, locations, cursor, lastWriteAt, outcomes, failures, denied, corrupt, orphans, devices] = [
+  const [db, schemaVersion, createdAt, counts, history, audit, processed, locations, cursor, lastWriteAt, outcomes, failures, denied, corrupt, orphans, devices, totp, recoveryCodes] = [
     await repo.db.describe(),
     await repo.schemaVersion(),
     await repo.metaValue('createdAt'),
@@ -46,6 +46,8 @@ export async function health(repo: Repo, config: ServerConfig) {
     await repo.corruptRecords(),
     await repo.orphanRecords(VEHICLE_CHILDREN),
     await repo.listDevices(),
+    await repo.listTotp(),
+    await repo.recoveryCodesLeft(),
   ];
   const active = devices.filter((d) => isUsable(d, now));
   const admins = active.filter((d) => d.role === 'admin');
@@ -66,8 +68,11 @@ export async function health(repo: Repo, config: ServerConfig) {
   add('corrupt-records', 'error', corrupt);
   add('no-app-admin', 'warning', appAdmins.length === 0 ? 1 : 0);
   add('admin-expiring', 'warning', admins.length > 0 && admins.every((d) => Number(d.token_expires_at) - now < ADMIN_EXPIRY_MS) ? admins.length : 0);
+  add('totp-suspended', 'warning', totp.length > 0 && config.totpDisabled ? 1 : 0);
+  add('recovery-codes-low', 'warning', totp.length > 0 && recoveryCodes <= 2 ? 1 : 0);
   add('unsupported-clients', 'warning', byCompat('unsupported'));
   add('failed-logins', 'warning', failures >= 10 ? failures : 0);
+  add('totp-off', 'info', totp.length === 0 ? 1 : 0);
   add('denied-requests', 'info', denied);
   add('conflicts', 'info', last24h.conflict);
   add('rejected-events', 'info', last24h.rejected);
@@ -90,6 +95,7 @@ export async function health(repo: Repo, config: ServerConfig) {
       active: active.length, admins: admins.length, stale: stale.length, web: byCompat('web'), current: byCompat('current'),
       limited: byCompat('limited'), unsupported: byCompat('unsupported'), unknown: byCompat('unknown'),
     },
+    security: { totp: totp.length > 0 && !config.totpDisabled, authenticators: totp.length, recoveryCodesLeft: totp.length > 0 ? recoveryCodes : 0 },
     issues,
   };
 }
@@ -179,7 +185,7 @@ export const auditJson = (r: AuditRow) => ({
 /** 匯出的摘要只列這些欄位（其他欄位可能含行程、備註、位置等內容，不寫進匯出檔）。 */
 const DIGEST_KEYS = [
   'plateNumber', 'vehiclePlateNumber', 'name', 'title', 'itemName', 'partNumber', 'status', 'isCompleted', 'role', 'platform', 'via', 'remember',
-  'label', 'method', 'route', 'reason', 'count', 'codes', 'from', 'to',
+  'label', 'method', 'route', 'kind', 'factor', 'reason', 'count', 'codes', 'from', 'to',
 ];
 
 export function auditDigest(summary: string): string {

@@ -25,13 +25,19 @@ final class Crypto
     /** 8 個字元的配對碼，顯示為 XXXX-XXXX。 */
     public static function newPairingCode(): string
     {
+        return self::randomCode(8);
+    }
+
+    /** 指定長度（偶數）的隨機碼，中間以連字號分開。 */
+    public static function randomCode(int $length): string
+    {
         $alphabet = self::PAIRING_ALPHABET;
         $max = strlen($alphabet) - 1;
         $out = '';
-        for ($i = 0; $i < 8; $i++) {
+        for ($i = 0; $i < $length; $i++) {
             $out .= $alphabet[random_int(0, $max)];
         }
-        return substr($out, 0, 4) . '-' . substr($out, 4);
+        return substr($out, 0, intdiv($length, 2)) . '-' . substr($out, intdiv($length, 2));
     }
 
     /** 比對用的配對碼：去除空白與連字號、轉大寫。 */

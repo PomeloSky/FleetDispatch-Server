@@ -10,6 +10,7 @@ import { test } from 'node:test';
 import { adminSuite, reportSuite } from './admin-suite.mjs';
 import { authorizationSuite } from './authorization-suite.mjs';
 import { hostAdminSuite } from './host-admin-suite.mjs';
+import { twoStepSuite } from './two-step-suite.mjs';
 import { webSessionSuite } from './web-session-suite.mjs';
 
 const BASE = (process.env.FD_BASE ?? 'http://127.0.0.1:8080').replace(/\/+$/, '');
@@ -728,6 +729,8 @@ test('FleetDispatch Server API v1', async (t) => {
   await authorizationSuite(t, { api, base: BASE, expectError, ev, uuid, nowApple, tokens });
 
   await hostAdminSuite(t, { api, base: BASE, expectError, ev, uuid, nowApple, tokens });
+
+  await twoStepSuite(t, { api, base: BASE, expectError, uuid, tokens });
 
   await t.test('1.2.0 輸入限制：請求本體最多 511 層、資料內容最多 64 層、範圍欄位最多 200 字；很長的姓名與很多欄位的內容能完整保存', async () => {
     const nest = (n) => '['.repeat(n) + ']'.repeat(n);

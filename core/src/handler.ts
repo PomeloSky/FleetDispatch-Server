@@ -15,6 +15,9 @@ import { ApiError, ENTITIES, ROLES, SNAPSHOT_KEYS, VEHICLE_CHILDREN } from './ty
 import {
   MAX_JSON_NESTING, badRequest, cleanName, intParam, isObject, msToApple, normalizeUuid, nowMs, num, rateLimitKey, str, withinJsonNesting,
 } from './util.ts';
+import {
+  MAX_AUTHENTICATORS, MAX_TOTP_FAILURES, newRecoveryCode, newTotpSecret, normalizeTotp, REAUTH_MS, RECOVERY_CODES, TOTP_PENDING_MS, totpStep, totpUri,
+} from './totp.ts';
 import { SERVER_VERSION } from './version.ts';
 import { acceptsHtml, adminResponse, homeResponse, isHome, matchAdmin } from './web.ts';
 import {
@@ -34,6 +37,11 @@ const MAX_FAILURES = 10;
 const MAX_FAILED_AUDIT = 20;
 /** 被拒絕的請求的稽核紀錄每台裝置每小時最多幾筆。 */
 const MAX_DENIED_AUDIT = 20;
+/** 驗證碼的嘗試次數在 fd_attempts 的鍵（不是 IP，不會與來源混淆）。 */
+const TOTP_KEY = 'totp';
+
+/** 通過的第二步：驗證碼或恢復碼。 */
+type Factor = 'totp' | 'recovery';
 const LOCATION_STALE_MS = 300 * 1000;
 const LOCATION_TTL_MS = 30 * 60 * 1000;
 
@@ -116,6 +124,14 @@ const ROUTES: [string, Partial<Record<string, Access>>][] = [
   ['admin/web-sessions/revoke-others', { POST: 'admin' }],
   ['admin/web-sessions/*', { DELETE: 'admin' }],
   ['admin/audit/export', { GET: 'admin' }],
+  // 1.3.0：管理員的兩步驟驗證（§7.12）
+  ['admin/totp', { GET: 'admin' }],
+  ['admin/totp/verify', { POST: 'admin' }],
+  ['admin/totp/authenticators', { POST: 'admin' }],
+  ['admin/totp/authenticators/*/confirm', { POST: 'admin' }],
+  ['admin/totp/authenticators/*/remove', { POST: 'admin' }],
+  ['admin/totp/recovery-codes', { POST: 'admin' }],
+  ['admin/totp/disable', { POST: 'admin' }],
 ];
 
 function matchRoute(seg: string[]): [string, Partial<Record<string, Access>>] | null {
@@ -193,6 +209,10 @@ function bindingOf(row: { driver_uuid: string | null; driver_name: string | null
 
 /** 撤銷時一併刪除的配對碼數量（稽核摘要；沒有時不寫）。 */
 const codesNote = (codes: number): { codes?: number } => (codes > 0 ? { codes } : {});
+
+/** 登入用的第二步（稽核摘要；沒有要求時不寫）。 */
+const factorNote = (factor: Factor | null): { factor?: Factor } => (factor ? { factor } : {});
+const mfaAtOf = (d: DeviceRow): number | null => (d.mfa_at === null || d.mfa_at === undefined ? null : Number(d.mfa_at));
 
 const activityOf = (d: DeviceRow): { client: ClientInfo | null; lastSyncAt: number | null } => ({
   client: d.client_version === null ? null : { version: d.client_version, os: d.client_os },
@@ -319,6 +339,13 @@ export class Api {
         await this.auditOp(session, 'device', d.device_id, 'web-revoke', { name: d.name, role: d.role, ...codesNote(codes) });
         return noContent();
       }
+      if (is('GET', 'admin/totp')) return json(await this.totpStatus(session));
+      if (is('POST', 'admin/totp/verify')) return json(await this.totpVerify(session, await readJson(request)));
+      if (is('POST', 'admin/totp/authenticators')) return json(await this.totpEnroll(session, await readJson(request)));
+      if (is('POST', 'admin/totp/authenticators/*/confirm')) return json(await this.totpConfirm(session, seg[3], await readJson(request)));
+      if (is('POST', 'admin/totp/authenticators/*/remove')) return json(await this.totpRemove(session, seg[3], await readJson(request)));
+      if (is('POST', 'admin/totp/recovery-codes')) return json(await this.totpRecoveryCodes(session, await readJson(request)));
+      if (is('POST', 'admin/totp/disable')) return json(await this.totpDisable(session, await readJson(request)));
       if (is('GET', 'admin/audit/export')) return this.exportAudit(session, url);
       if (is('GET', 'admin/health')) return json(await health(this.repo, this.config));
       const admin = new AdminApi(this.repo, session);
@@ -331,7 +358,12 @@ export class Api {
       if (is('POST', 'admin/requests/*/approve')) return json(await admin.decide(seg[2], 'approve', await readJson(request)));
       if (is('POST', 'admin/requests/*/reject')) return json(await admin.decide(seg[2], 'reject', await readJson(request)));
       if (is('GET', 'admin/reports/summary')) return json(await admin.reportSummary(url));
-      if (is('GET', 'admin/reports/export')) return csvResponse(await admin.reportExport(url));
+      if (is('GET', 'admin/reports/export')) {
+        await this.requireRecent(session);
+        const report = await admin.reportExport(url);
+        await this.auditOp(session, 'report', '', 'export', { kind: url.searchParams.get('kind'), from: url.searchParams.get('from'), to: url.searchParams.get('to') });
+        return csvResponse(report);
+      }
     }
     throw new ApiError(404, 'not_found', '找不到這個端點');
   }
@@ -353,8 +385,8 @@ export class Api {
       // 1.2.0：idempotency（重送同一個事件回傳第一次的結果）、revision（每筆資料的版本、expectedRevision 與 conflict）、
       // history（修改前後歷史）、webSession（網頁管理以 Cookie 登入）。
       // 1.3.0：clientInfo（X-FleetDispatch-Client 回報 App 版本）、health（主機健康）、webSessions（網頁工作階段）、
-      // auditFilter（稽核紀錄的篩選、結果與匯出）。舊版 App 不使用這些能力，照舊運作。
-      features: ['liveLocations', 'audit', 'idempotency', 'revision', 'history', 'webSession', 'clientInfo', 'health', 'webSessions', 'auditFilter'],
+      // auditFilter（稽核紀錄的篩選、結果與匯出）、totp（管理員的兩步驟驗證）。舊版 App 不使用這些能力，照舊運作。
+      features: ['liveLocations', 'audit', 'idempotency', 'revision', 'history', 'webSession', 'clientInfo', 'health', 'webSessions', 'auditFilter', 'totp'],
       schemaVersion: await this.repo.schemaVersion(),
       limits: { maxEventsPerRequest: LIMITS.maxEventsPerRequest, maxBodyBytes: LIMITS.maxBodyBytes },
     };
@@ -378,17 +410,18 @@ export class Api {
     if (existing && existing.revoked_at === null && existing.token_hash !== null && Number(existing.token_expires_at ?? 0) > now) {
       throw new ApiError(409, 'device_conflict', '這台裝置已經配對；請由管理員先解除配對');
     }
+    const factor = grant.role === 'admin' ? await this.secondFactor(body, now, 'pair', { deviceId: '', deviceName }) : null;
 
     const token = newToken();
     const expiresAt = now + TOKEN_TTL_MS;
     const ok = await this.repo.pairDevice(
-      { id: deviceId, name: deviceName, platform, role: grant.role, binding: grant.binding, tokenHash: await sha256Hex(token), expiresAt },
+      { id: deviceId, name: deviceName, platform, role: grant.role, binding: grant.binding, tokenHash: await sha256Hex(token), expiresAt, mfaAt: factor ? now : null },
       now,
       grant.codeHash,
     );
     if (!ok) return this.failCode(now);
     await this.auditOp({ deviceId, deviceName }, 'device', deviceId, 'pair', {
-      role: grant.role, platform, via: grant.codeHash ? 'code' : 'setup', codeId: grant.codeId, driverBinding: grant.binding,
+      role: grant.role, platform, via: grant.codeHash ? 'code' : 'setup', codeId: grant.codeId, driverBinding: grant.binding, ...factorNote(factor),
     });
     return { token, deviceId, role: grant.role, driverBinding: grant.binding, server: await this.serverJson(), tokenExpiresAt: expiresAt };
   }
@@ -398,7 +431,7 @@ export class Api {
    * 摘要是 JSON，不含權杖、配對碼本身與駕駛人的個資。
    */
   private async auditOp(
-    actor: { deviceId: string; deviceName: string }, entity: 'device' | 'pairingCode' | 'server' | 'audit', entityId: string, operation: string,
+    actor: { deviceId: string; deviceName: string }, entity: 'device' | 'pairingCode' | 'server' | 'audit' | 'report' | 'totp', entityId: string, operation: string,
     summary: Record<string, unknown> | null, outcome: 'ok' | 'failed' = 'ok',
   ): Promise<void> {
     await this.repo.addAudit({
@@ -442,6 +475,7 @@ export class Api {
   }
 
   private async exportAudit(s: Session, url: URL): Promise<Response> {
+    await this.requireRecent(s);
     const { filename, body, count, filter } = await auditCsv(this.repo, url);
     await this.auditOp(s, 'audit', '', 'export', { count, filter });
     return csvResponse({ filename, body });
@@ -460,11 +494,7 @@ export class Api {
   private async checkCode(
     code: string, now: number,
   ): Promise<{ role: Role; binding: DriverBinding | null; codeHash: string | null; codeId: string | null }> {
-    const f = await this.repo.failures(this.ip, now - ATTEMPT_WINDOW_MS);
-    if (f.count >= MAX_FAILURES) {
-      const retry = Math.max(1, Math.ceil(((f.oldest ?? now) + ATTEMPT_WINDOW_MS - now) / 1000));
-      throw new ApiError(429, 'rate_limited', '嘗試太多次，請稍後再試', retry);
-    }
+    await this.checkFailureLimit(now);
     if ((await this.repo.countActiveAdmins(now)) === 0) {
       if (this.config.setupToken === null) throw new ApiError(409, 'setup_not_configured', '主機尚未設定設定碼（請依部署文件設定 FD_SETUP_TOKEN）');
       if (!constantTimeEqual(code.trim(), this.config.setupToken)) return this.failCode(now);
@@ -474,6 +504,14 @@ export class Api {
     const row = await this.repo.findUsableCode(codeHash, now);
     if (!row) return this.failCode(now);
     return { role: row.role, binding: row.role === 'driver' ? bindingOf(row) : null, codeHash, codeId: row.id };
+  }
+
+  /** 同一個來源 15 分鐘內失敗太多次時回 429。 */
+  private async checkFailureLimit(now: number): Promise<void> {
+    const f = await this.repo.failures(this.ip, now - ATTEMPT_WINDOW_MS);
+    if (f.count < MAX_FAILURES) return;
+    const retry = Math.max(1, Math.ceil(((f.oldest ?? now) + ATTEMPT_WINDOW_MS - now) / 1000));
+    throw new ApiError(429, 'rate_limited', '嘗試太多次，請稍後再試', retry);
   }
 
   private async failCode(now: number): Promise<never> {
@@ -497,18 +535,19 @@ export class Api {
     const now = nowMs();
     const grant = await this.audited('web-login', deviceName, () => this.checkCode(code, now));
     if (grant.role !== 'admin') throw new ApiError(403, 'admin_only', '網頁管理只能用「管理員」的配對碼登入');
+    const factor = await this.secondFactor(body, now, 'web-login', { deviceId: '', deviceName });
     const deviceId = crypto.randomUUID().toUpperCase();
     const token = newToken();
     const until = now + WEB_SESSION_LIFETIME[kind].maxMs;
     const expiresAt = webExpiry(kind, now, until);
     const ok = await this.repo.pairDevice(
-      { id: deviceId, name: deviceName, platform: 'web', role: 'admin', binding: null, tokenHash: await sha256Hex(token), expiresAt, web: { kind, until } },
+      { id: deviceId, name: deviceName, platform: 'web', role: 'admin', binding: null, tokenHash: await sha256Hex(token), expiresAt, web: { kind, until }, mfaAt: factor ? now : null },
       now,
       grant.codeHash,
     );
     if (!ok) return this.failCode(now);
     await this.auditOp({ deviceId, deviceName }, 'device', deviceId, 'web-login', {
-      via: grant.codeHash ? 'code' : 'setup', codeId: grant.codeId, remember: kind === 'remember',
+      via: grant.codeHash ? 'code' : 'setup', codeId: grant.codeId, remember: kind === 'remember', ...factorNote(factor),
     });
     return this.webSessionResponse(request, token, deviceId, kind, until, now);
   }
@@ -553,6 +592,7 @@ export class Api {
       tokenExpiresAt: Number(device.token_expires_at),
       web: { kind, until, csrf: await csrfToken(token) },
       activity: activityOf(device),
+      mfaAt: mfaAtOf(device),
     };
     return json(await this.sessionJson(session), 200, { 'Set-Cookie': sessionCookie(request, token, kind, until, now) });
   }
@@ -591,6 +631,7 @@ export class Api {
       tokenExpiresAt: expiresAt,
       web: null,
       activity: activityOf(device),
+      mfaAt: mfaAtOf(device),
     };
   }
 
@@ -633,6 +674,7 @@ export class Api {
       tokenExpiresAt: expiresAt,
       web: { kind, until, csrf },
       activity: activityOf(device),
+      mfaAt: mfaAtOf(device),
     };
   }
 
@@ -675,6 +717,162 @@ export class Api {
     await this.auditOp(s, 'device', s.deviceId, 'unpair', { role: s.role, web: s.web !== null });
     // 網頁管理登出：同時刪除登入 Cookie
     return noContent(s.web ? { 'Set-Cookie': clearSessionCookie(request) } : {});
+  }
+
+  // ───────── 兩步驟驗證（1.3.0，docs/protocol.md §7.12） ─────────
+
+  private async totpEnforced(): Promise<boolean> {
+    return !this.config.totpDisabled && (await this.repo.totpEnabled());
+  }
+
+  /**
+   * 檢查請求帶的 `totp` 或 `recoveryCode`；沒有啟用（或部署設定暫停要求）時不檢查、回傳 null。
+   * 驗證碼先登記一次嘗試再比對：同時送出很多請求也不會超過次數；同一組驗證碼只能用一次。
+   */
+  private async secondFactor(
+    body: Record<string, unknown>, now: number, operation: 'pair' | 'web-login' | 'verify', actor: { deviceId: string; deviceName: string },
+  ): Promise<Factor | null> {
+    if (!(await this.totpEnforced())) return null;
+    const totp = str(body.totp);
+    const recovery = str(body.recoveryCode);
+    if (!totp && !recovery) throw new ApiError(403, 'totp_required', '這台主機已啟用兩步驟驗證，請輸入驗證器 App 的 6 位數驗證碼或恢復碼');
+    const factor = recovery ? await this.checkRecoveryCode(recovery, now) : await this.checkTotp(totp!, now);
+    if (factor) {
+      await this.repo.clearAttempts(TOTP_KEY);
+      return factor;
+    }
+    const entity = operation === 'verify' ? 'totp' : 'device';
+    if ((await this.repo.failuresSince(now - 3600 * 1000)) <= MAX_FAILED_AUDIT) {
+      await this.auditOp(actor, entity, '', operation, { reason: 'totp_invalid' }, 'failed');
+    }
+    throw new ApiError(403, 'totp_invalid', recovery ? '恢復碼錯誤或已經用過' : '驗證碼錯誤或已經用過，請等驗證器顯示下一組');
+  }
+
+  private async checkTotp(code: string, now: number): Promise<Factor | null> {
+    if (!(await this.repo.reserveAttempt(TOTP_KEY, now, ATTEMPT_WINDOW_MS, MAX_TOTP_FAILURES))) {
+      const oldest = (await this.repo.failures(TOTP_KEY, now - ATTEMPT_WINDOW_MS)).oldest ?? now;
+      throw new ApiError(429, 'rate_limited', '驗證碼錯誤太多次，請稍後再試，或改用恢復碼', Math.max(1, Math.ceil((oldest + ATTEMPT_WINDOW_MS - now) / 1000)));
+    }
+    const digits = normalizeTotp(code);
+    if (digits === null) return null;
+    for (const a of await this.repo.listTotp()) {
+      const step = totpStep(a.secret, digits, now);
+      if (step !== null && (await this.repo.useTotp(a.id, step, now))) return 'totp';
+    }
+    return null;
+  }
+
+  private async checkRecoveryCode(code: string, now: number): Promise<Factor | null> {
+    await this.checkFailureLimit(now);
+    if (await this.repo.useRecoveryCode(await sha256Hex(normalizePairingCode(code)), now)) return 'recovery';
+    await this.repo.recordFailure(this.ip, now);
+    return null;
+  }
+
+  /** 管理驗證器的操作：每次都要帶驗證碼或恢復碼。通過後記下時間。 */
+  private async stepUp(s: Session, body: Record<string, unknown>, now: number): Promise<Factor | null> {
+    const factor = await this.secondFactor(body, now, 'verify', s);
+    if (factor) await this.repo.setMfaAt(s.deviceId, now);
+    return factor;
+  }
+
+  /** 敏感操作（建立管理員配對碼、提升為管理員、匯出、顯示個資）：這台裝置最近 15 分鐘內要通過過兩步驟驗證。 */
+  private async requireRecent(s: Session): Promise<void> {
+    if (s.mfaAt !== null && nowMs() - s.mfaAt < REAUTH_MS) return;
+    if (await this.totpEnforced()) throw new ApiError(403, 'reauth_required', '這個操作需要重新驗證，請輸入驗證器 App 的 6 位數驗證碼');
+  }
+
+  private async totpStatus(s: Session) {
+    const rows = await this.repo.listTotp();
+    const verifiedUntil = s.mfaAt === null ? null : s.mfaAt + REAUTH_MS;
+    return {
+      enabled: rows.length > 0,
+      // 部署設定暫停要求（驗證器與恢復碼都遺失時）
+      suspended: this.config.totpDisabled,
+      authenticators: rows.map((r) => ({
+        id: r.id, label: r.label, createdAt: Number(r.confirmed_at), lastUsedAt: r.last_used_at === null ? null : Number(r.last_used_at),
+      })),
+      recoveryCodesLeft: rows.length > 0 ? await this.repo.recoveryCodesLeft() : 0,
+      verifiedUntil: verifiedUntil !== null && verifiedUntil > nowMs() ? verifiedUntil : null,
+    };
+  }
+
+  private async totpVerify(s: Session, body: Record<string, unknown>) {
+    const now = nowMs();
+    const factor = await this.stepUp(s, body, now);
+    if (factor) await this.auditOp(s, 'totp', '', 'verify', { factor });
+    return { verifiedUntil: factor ? now + REAUTH_MS : null };
+  }
+
+  private async totpEnroll(s: Session, body: Record<string, unknown>) {
+    const label = cleanName(body.label, 50);
+    if (!label) throw badRequest('label 必須是 1–50 個字元');
+    const now = nowMs();
+    if ((await this.repo.listTotp()).length >= MAX_AUTHENTICATORS) throw new ApiError(409, 'too_many_authenticators', `最多 ${MAX_AUTHENTICATORS} 個驗證器`);
+    await this.stepUp(s, body, now);
+    const id = crypto.randomUUID().toUpperCase();
+    const secret = newTotpSecret();
+    await this.repo.createTotp({ id, label, secret, createdBy: s.deviceId }, now, TOTP_PENDING_MS);
+    return { id, label, secret, uri: totpUri(secret, label, (await this.repo.meta()).name), expiresAt: now + TOTP_PENDING_MS };
+  }
+
+  /** 輸入第一組驗證碼之後才生效。主機的第一個驗證器同時產生恢復碼（只在這個回應出現一次；恢復碼已經用完時也重新產生）。 */
+  private async totpConfirm(s: Session, rawId: string, body: Record<string, unknown>) {
+    const id = normalizeUuid(rawId);
+    const now = nowMs();
+    const row = id === null ? null : await this.repo.pendingTotp(id, s.deviceId, now - TOTP_PENDING_MS);
+    if (!row) throw new ApiError(404, 'not_found', '找不到這個驗證器，或登記已經逾時，請重新登記');
+    const digits = normalizeTotp(str(body.totp) ?? '');
+    const step = digits === null ? null : totpStep(row.secret, digits, now);
+    if (step === null || !(await this.repo.confirmTotp(row.id, step, now))) {
+      throw new ApiError(403, 'totp_invalid', '驗證碼不符，請確認手機的時間是自動設定，再輸入目前顯示的驗證碼');
+    }
+    await this.repo.setMfaAt(s.deviceId, now);
+    const first = (await this.repo.listTotp()).length === 1;
+    await this.auditOp(s, 'totp', row.id, first ? 'enable' : 'create', { label: row.label });
+    const recoveryCodes = first || (await this.repo.recoveryCodesLeft()) === 0 ? await this.newRecoveryCodes(now) : null;
+    return { ...(await this.totpStatus({ ...s, mfaAt: now })), recoveryCodes };
+  }
+
+  private async newRecoveryCodes(now: number): Promise<string[]> {
+    const codes = Array.from({ length: RECOVERY_CODES }, newRecoveryCode);
+    await this.repo.replaceRecoveryCodes(await Promise.all(codes.map((c) => sha256Hex(normalizePairingCode(c)))), now);
+    return codes;
+  }
+
+  private async requireTotpEnabled(): Promise<void> {
+    if (!(await this.repo.totpEnabled())) throw new ApiError(409, 'totp_not_enabled', '還沒有啟用兩步驟驗證');
+  }
+
+  private async totpRemove(s: Session, rawId: string, body: Record<string, unknown>) {
+    const id = normalizeUuid(rawId);
+    const rows = await this.repo.listTotp();
+    const row = rows.find((r) => r.id === id);
+    if (!row) throw new ApiError(404, 'not_found', '找不到這個驗證器');
+    const last = () => new ApiError(409, 'last_authenticator', '這是最後一個驗證器；不再使用時請停用兩步驟驗證');
+    if (rows.length === 1) throw last();
+    const now = nowMs();
+    const factor = await this.stepUp(s, body, now);
+    if (!(await this.repo.removeTotp(row.id))) throw last();
+    await this.auditOp(s, 'totp', row.id, 'delete', { label: row.label, ...factorNote(factor) });
+    return this.totpStatus({ ...s, mfaAt: factor ? now : s.mfaAt });
+  }
+
+  private async totpRecoveryCodes(s: Session, body: Record<string, unknown>) {
+    await this.requireTotpEnabled();
+    const now = nowMs();
+    const factor = await this.stepUp(s, body, now);
+    const recoveryCodes = await this.newRecoveryCodes(now);
+    await this.auditOp(s, 'totp', '', 'recovery-new', { count: recoveryCodes.length, ...factorNote(factor) });
+    return { recoveryCodes };
+  }
+
+  private async totpDisable(s: Session, body: Record<string, unknown>) {
+    await this.requireTotpEnabled();
+    const factor = await this.stepUp(s, body, nowMs());
+    await this.repo.clearTotp();
+    await this.auditOp(s, 'totp', '', 'disable', factor ? { factor } : null);
+    return this.totpStatus(s);
   }
 
   // ───────── 讀取 ─────────
@@ -967,6 +1165,7 @@ export class Api {
       binding = b;
     }
     if (role !== 'driver') binding = null;
+    if (role === 'admin' && d.role !== 'admin') await this.requireRecent(s);
     // 最後一位管理員的檢查在同一句 SQL（兩位管理員同時互相降級時不會一個都不剩）
     const codes = await this.repo.updateDevice(id, role, binding, nowMs());
     if (codes === null) {
@@ -1006,6 +1205,7 @@ export class Api {
     const ttl = body.ttlMinutes === undefined ? 1440 : num(body.ttlMinutes);
     if (ttl === null || !Number.isInteger(ttl) || ttl < 5 || ttl > 10080) throw badRequest('ttlMinutes 必須是 5–10080 的整數');
     const label = typeof body.label === 'string' ? body.label.trim().slice(0, 100) : '';
+    if (role === 'admin') await this.requireRecent(s);
     const now = nowMs();
     const code = newPairingCode();
     const id = crypto.randomUUID().toUpperCase();
@@ -1073,6 +1273,7 @@ export class Api {
     const source = url.searchParams.get('source');
     if (source !== null && source !== '' && !['app', 'web', 'api', 'cascade'].includes(source)) throw badRequest('source 不正確');
     const pii = url.searchParams.get('pii') === '1';
+    if (pii) await this.requireRecent(s);
     const rows = await this.repo.listHistory({
       entity: entityRaw as Entity | null, id, before, limit,
       outcome: outcome === 'applied' || outcome === 'notApplied' ? outcome : null,

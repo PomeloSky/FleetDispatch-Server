@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS fd_devices (
     client_os VARCHAR(40) NULL,
     last_sync_at BIGINT NULL,
     last_write_at BIGINT NULL,
+    mfa_at BIGINT NULL,
     PRIMARY KEY (device_id),
     UNIQUE KEY fd_devices_token (token_hash)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

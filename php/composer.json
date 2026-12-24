@@ -1,0 +1,17 @@
+{
+    "name": "pomelosky/fleetdispatch-server-php",
+    "description": "FleetDispatch Server（PHP 版）使用的套件；php/vendor 已經一起提供，架設時不需要執行 Composer。",
+    "type": "project",
+    "license": "AGPL-3.0-only",
+    "require": {
+        "php": ">=8.1",
+        "spomky-labs/otphp": "11.6.0"
+    },
+    "config": {
+        "platform": { "php": "8.1.0" },
+        "optimize-autoloader": true,
+        "classmap-authoritative": true,
+        "sort-packages": true,
+        "allow-plugins": false
+    }
+}

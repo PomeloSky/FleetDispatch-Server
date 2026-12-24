@@ -1,4 +1,4 @@
-# FleetDispatch Server — Docker 版。Node 24 直接執行 TypeScript、使用內建的 node:sqlite：執行時沒有任何 npm 套件。
+# FleetDispatch Server — Docker 版。Node 24 直接執行 TypeScript、使用內建的 node:sqlite：執行時不需要安裝 npm 套件（兩步驟驗證的計算程式在 core/src/vendor/）。
 # 架設步驟：docs/setup-docker.md
 FROM node:24-slim
 

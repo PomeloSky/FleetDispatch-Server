@@ -1,6 +1,8 @@
 // 由 web/ 的網頁管理原始檔與 spec/ 的資料規格產生各實作使用的檔案：
 //   core/src/web-assets.ts（Cloudflare Workers 與 Docker／Node 版）、php/web/（PHP 版）；
-//   core/src/admin-spec.ts、php/src/AdminSpec.php（網頁管理的資料規格，spec/admin-entities.json）。
+//   core/src/admin-spec.ts、php/src/AdminSpec.php（網頁管理的資料規格，spec/admin-entities.json）；
+//   core/src/vendor/otpauth.js（npm 套件 otpauth 的發行檔，版本由 package-lock.json 鎖定；執行主機時不需要安裝套件）。
+// 網頁管理的程式由 npm 套件 qrcode-generator 的發行檔（顯示 QR Code）與 web/admin.js 合成一個檔案。
 // 用法：node scripts/build-web.mjs        產生
 //       node scripts/build-web.mjs --check 只檢查產生的檔案是否與原始檔一致（CI 使用）
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
@@ -10,7 +12,14 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (p) => readFileSync(join(root, p), 'utf8');
 const html = read('web/admin.html');
-const js = read('web/admin.js');
+/** 開發用套件的發行檔（npm ci 之後才有）。 */
+const pkg = (name, path) => {
+  const file = `node_modules/${name}/${path}`;
+  if (!existsSync(join(root, file))) throw new Error(`找不到 ${file}，請先執行 npm ci`);
+  return read(file);
+};
+const js = pkg('qrcode-generator', 'dist/qrcode.js').trimEnd() + '\n\n' + read('web/admin.js');
+const otpauth = pkg('otpauth', 'dist/otpauth.esm.min.js').replace(/^\/\/\/ <reference .*\n/m, '').replace(/\n\/\/# sourceMappingURL=.*\s*$/, '\n');
 const home = read('web/home.html');
 // 資料規格：去掉說明用的 $comment，三種實作與網頁看到的內容相同
 const spec = JSON.parse(read('spec/admin-entities.json'));
@@ -25,6 +34,7 @@ const outputs = {
     `export const ADMIN_HTML = ${JSON.stringify(html)};\n\n` +
     `export const ADMIN_JS = ${JSON.stringify(js)};\n\n` +
     `export const HOME_HTML = ${JSON.stringify(home)};\n`,
+  'core/src/vendor/otpauth.js': otpauth,
   'php/web/admin.html': html,
   'php/web/admin.js': js,
   'php/web/home.html': home,

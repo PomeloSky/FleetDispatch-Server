@@ -22,7 +22,7 @@ NODE=$(cd "$NODE" && pwd)
 
 wait_ready() { for _ in $(seq 1 120); do curl -sf "$1" > /dev/null && return 0; sleep 0.5; done; echo "主機沒有啟動：$1" >&2; return 1; }
 conformance() { FD_BASE=$1 FD_SETUP_TOKEN=$TOKEN FD_ADMIN_PATH=$ADMIN node --test conformance/api.test.mjs conformance/web.test.mjs; }
-LOCAL_TESTS="conformance/migration-v3-local.test.mjs conformance/web-session-local.test.mjs conformance/rate-limit-local.test.mjs conformance/history-retention-local.test.mjs"
+LOCAL_TESTS="conformance/two-step-local.test.mjs conformance/migration-v3-local.test.mjs conformance/web-session-local.test.mjs conformance/rate-limit-local.test.mjs conformance/history-retention-local.test.mjs"
 
 run_node() (
   tmp=$(mktemp -d); pid=

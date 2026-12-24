@@ -18,16 +18,19 @@ export function newToken(): string {
   return base64url(crypto.getRandomValues(new Uint8Array(32)));
 }
 
-/** 8 個字元的配對碼（顯示為 XXXX-XXXX）；以拒絕取樣避免偏差。 */
-export function newPairingCode(): string {
+/** 8 個字元的配對碼（顯示為 XXXX-XXXX）。 */
+export const newPairingCode = (): string => randomCode(8);
+
+/** 指定長度（偶數）的隨機碼，中間以連字號分開；以拒絕取樣避免偏差。 */
+export function randomCode(length: number): string {
   const out: string[] = [];
   const limit = 256 - (256 % PAIRING_ALPHABET.length);
-  while (out.length < 8) {
+  while (out.length < length) {
     for (const b of crypto.getRandomValues(new Uint8Array(16))) {
-      if (b < limit && out.length < 8) out.push(PAIRING_ALPHABET[b % PAIRING_ALPHABET.length]);
+      if (b < limit && out.length < length) out.push(PAIRING_ALPHABET[b % PAIRING_ALPHABET.length]);
     }
   }
-  return `${out.slice(0, 4).join('')}-${out.slice(4).join('')}`;
+  return `${out.slice(0, length / 2).join('')}-${out.slice(length / 2).join('')}`;
 }
 
 /** 比對用的配對碼：去除空白與連字號、轉大寫。 */

@@ -453,13 +453,15 @@ App 的資料格式中，巡檢、工單與車趟之間沒有直接的關聯欄�
   "sync": { "lastWriteAt": 1793615000000, "lastSyncAt": 1793615900000, "failedLogins24h": 0, "denied24h": 0,
             "last24h": { "applied": 40, "rejected": 0, "conflict": 1, "ignored": 2 } },
   "devices": { "active": 6, "admins": 2, "stale": 0, "web": 1, "current": 4, "limited": 0, "unsupported": 0, "unknown": 1 },
+  "security": { "totp": true, "authenticators": 2, "recoveryCodesLeft": 9 },
   "issues": [ { "code": "conflicts", "severity": "info", "count": 1 } ]
 }
 ```
 
 - `databaseBytes`：無法取得時 `null`。`last24h` 是 App 事件的處理結果。`devices` 只算有效的裝置，後五項相加等於 `active`；`stale` 是超過 14 天沒有連線。
 - `issues` 只列有的項目，`severity` 是 `error`、`warning`、`info`：`schema-mismatch`、`corrupt-records`（內容不是合法 JSON 的有效資料）；
-  `no-app-admin`（只有網頁是管理員）、`admin-expiring`（所有管理員的登入都在 3 天內到期）、`unsupported-clients`、`failed-logins`（24 小時內 10 次以上）；
+  `no-app-admin`（只有網頁是管理員）、`admin-expiring`（所有管理員的登入都在 3 天內到期）、`unsupported-clients`、`failed-logins`（24 小時內 10 次以上）、
+  `totp-suspended`、`recovery-codes-low`（剩 2 組以下）；`totp-off`（建議啟用兩步驟驗證）、
   `denied-requests`（已配對的裝置權限不足的請求，[`authorization.md`](authorization.md) §6）、`conflicts`、`rejected-events`、`orphan-records`（車牌找不到車輛的紀錄）、`stale-devices`。用戶端遇到不認得的 `code` 時照 `severity` 顯示。
 
 ### 7.10 網頁工作階段（1.3.0）
@@ -484,6 +486,33 @@ App 的資料格式中，巡檢、工單與車趟之間沒有直接的關聯欄�
   （完整的次數見 `GET /admin/health` 的 `failedLogins24h`）。資料的修改沒有套用時在修改前後歷史（§7.1）。
 - `GET /admin/audit/export?tz=<IANA 時區，預設 UTC>&…`：條件與查詢相同，回應是 CSV（UTF-8＋BOM、CRLF、防公式注入），新的在前。摘要只列車牌、名稱、狀態、角色、原因等欄位，
   不含行程、地點、備註與位置。超過 20,000 筆時 `400 too_many_rows`（不產生不完整的檔案）。每次匯出在稽核紀錄留下一筆 `audit`／`export`（筆數與條件）。
+
+### 7.12 管理員的兩步驟驗證（1.3.0）
+
+`info.features` 含 `totp`。預設關閉；操作方式與救援見 [`two-step.md`](two-step.md)。驗證碼是 RFC 6238 的 TOTP（SHA-1、6 位數、30 秒，前後各容許一個時間區間），
+同一組驗證碼只能用一次。**啟用之後**，下面的請求本體要另外帶 `totp`（6 位數，可以有空白）或 `recoveryCode`：
+
+- `POST /web/login`，以及 `POST /pair` 使用管理員的配對碼或設定碼時。先檢查配對碼，錯誤時照舊回 `401 invalid_code`；配對碼正確但沒有帶、或第二步錯誤時，
+  回 `403 totp_required`、`403 totp_invalid`，**配對碼不會被用掉**，可以直接重送。駕駛與檢視者的配對、已經配對的裝置都不受影響。
+- 管理驗證器的端點（下表標示「第二步」）。
+
+**敏感操作**：建立管理員配對碼、把裝置改成管理員、匯出報表與稽核紀錄、`GET /admin/history?pii=1`。這台裝置最近 15 分鐘內沒有通過第二步時回
+`403 reauth_required`；以 `POST /admin/totp/verify` 驗證後重送原本的請求。
+
+| 端點 | 本體 | 回應 |
+| --- | --- | --- |
+| `GET /admin/totp` | | `{ "enabled", "suspended", "authenticators": [ { "id", "label", "createdAt", "lastUsedAt" } ], "recoveryCodesLeft", "verifiedUntil" }` |
+| `POST /admin/totp/verify` | 第二步 | `{ "verifiedUntil" }`（沒有啟用時是 `null`） |
+| `POST /admin/totp/authenticators` | `label`（1–50 字）；已啟用時加第二步 | `{ "id", "label", "secret", "uri", "expiresAt" }`：`secret` 與 `uri`（`otpauth://`）只出現這一次；15 分鐘內要確認 |
+| `POST /admin/totp/authenticators/{id}/confirm` | `totp`（新驗證器的第一組驗證碼） | 狀態加上 `recoveryCodes`：第一個驗證器確認後啟用，並給 10 組恢復碼（只出現這一次），其他時候是 `null`。只有登記的裝置可以確認 |
+| `POST /admin/totp/authenticators/{id}/remove` | 第二步 | 狀態。最後一個回 `409 last_authenticator`（請停用） |
+| `POST /admin/totp/recovery-codes` | 第二步 | `{ "recoveryCodes": [ … ] }`，舊的全部失效 |
+| `POST /admin/totp/disable` | 第二步 | 狀態；移除全部驗證器與恢復碼 |
+
+- 次數：驗證碼整台主機合計 15 分鐘內錯 5 次後 `429 rate_limited`（帶 `Retry-After`），通過一次後重新計算；這時恢復碼仍可使用。恢復碼錯誤計入來源的失敗次數（§3.2）。
+- 沒有啟用時呼叫後兩個端點回 `409 totp_not_enabled`；最多 10 個驗證器（`409 too_many_authenticators`）。
+- `suspended`：部署設定暫停要求（[`two-step.md`](two-step.md) §5）。
+- 不支援的 App：可以先以檢視者的配對碼配對，再由管理員改成管理員；遇到 `reauth_required` 時顯示 `message`，請使用者改在網頁管理操作。
 
 ## 8. 即時位置
 

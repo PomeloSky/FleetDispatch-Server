@@ -37,6 +37,8 @@ final class HostAdmin
         $failures = $repo->failuresSince($now - self::DAY);
         $denied = $repo->countAudit('denied', $now - self::DAY);
         $devices = $repo->listDevices();
+        $authenticators = count($repo->listTotp());
+        $recoveryCodes = $authenticators > 0 ? $repo->recoveryCodesLeft() : 0;
 
         $active = array_values(array_filter($devices, static fn (array $d): bool => self::isUsable($d, $now)));
         $admins = array_values(array_filter($active, static fn (array $d): bool => $d['role'] === 'admin'));
@@ -59,8 +61,11 @@ final class HostAdmin
             ['corrupt-records', 'error', $repo->corruptRecords()],
             ['no-app-admin', 'warning', $appAdmins === 0 ? 1 : 0],
             ['admin-expiring', 'warning', $expiring ? count($admins) : 0],
+            ['totp-suspended', 'warning', $authenticators > 0 && $config->totpDisabled ? 1 : 0],
+            ['recovery-codes-low', 'warning', $authenticators > 0 && $recoveryCodes <= 2 ? 1 : 0],
             ['unsupported-clients', 'warning', $compat['unsupported']],
             ['failed-logins', 'warning', $failures >= 10 ? $failures : 0],
+            ['totp-off', 'info', $authenticators === 0 ? 1 : 0],
             ['denied-requests', 'info', $denied],
             ['conflicts', 'info', $last24h['conflict']],
             ['rejected-events', 'info', $last24h['rejected']],
@@ -92,6 +97,7 @@ final class HostAdmin
                 'last24h' => $last24h, 'failedLogins24h' => $failures, 'denied24h' => $denied,
             ],
             'devices' => ['active' => count($active), 'admins' => count($admins), 'stale' => $stale] + $compat,
+            'security' => ['totp' => $authenticators > 0 && !$config->totpDisabled, 'authenticators' => $authenticators, 'recoveryCodesLeft' => $recoveryCodes],
             'issues' => $issues,
         ];
     }
@@ -161,7 +167,7 @@ final class HostAdmin
     /** 匯出的摘要只列這些欄位（其他欄位可能含行程、備註、位置等內容，不寫進匯出檔）。 */
     private const DIGEST_KEYS = [
         'plateNumber', 'vehiclePlateNumber', 'name', 'title', 'itemName', 'partNumber', 'status', 'isCompleted', 'role', 'platform', 'via', 'remember',
-        'label', 'method', 'route', 'reason', 'count', 'codes', 'from', 'to',
+        'label', 'method', 'route', 'kind', 'factor', 'reason', 'count', 'codes', 'from', 'to',
     ];
 
     /**

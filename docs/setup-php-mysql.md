@@ -1,7 +1,7 @@
 # 架設 FleetDispatch Server：PHP＋MySQL
 
 適合一般的虛擬主機（cPanel、DirectAdmin、Plesk 等控制台）或自己的 VPS（Apache，或 nginx＋PHP-FPM）。
-程式只用 PHP 內建的功能，不需要 Composer，也不需要在主機上安裝任何套件；資料存在 MySQL／MariaDB。
+不需要執行 Composer，也不需要在主機上安裝任何套件（兩步驟驗證的套件已經放在 `php/vendor`）；資料存在 MySQL／MariaDB。
 很小的主機或測試時也可以改用 SQLite（不需要 MySQL）。
 
 API 規格見 [protocol.md](protocol.md)；三種主機（Cloudflare、Docker、PHP）的行為相同，App 都可以連線。
@@ -38,6 +38,7 @@ php/
 ├── public/            ← 網站根目錄：只有 index.php 與 .htaccess
 ├── src/               ← 程式（不能被網站直接存取）
 ├── schema/            ← 資料庫結構（mysql.sql、sqlite.sql）
+├── vendor/            ← 兩步驟驗證使用的套件（不能被網站直接存取）
 └── config.sample.php  ← 設定檔範例（複製成 config.php）
 ```
 
@@ -66,7 +67,7 @@ php/
 
 > `.htaccess` 是隱藏檔：用控制台的檔案管理員時，請先在設定中開啟「顯示隱藏檔案」，確認它有上傳。
 
-萬一只能把所有檔案放在 `public_html` 裡：`src/`、`schema/` 內附的 `.htaccess` 會禁止 Apache 直接存取，`config.php`
+萬一只能把所有檔案放在 `public_html` 裡：`src/`、`schema/`、`vendor/`、`web/` 內附的 `.htaccess` 會禁止 Apache 直接存取，`config.php`
 被直接開啟時也不會輸出任何內容；但這不如方法 A、B 安全，而且 **SQLite 資料庫絕對不能放在網站可以存取的資料夾**。
 
 ## 4. 建立資料庫
@@ -339,7 +340,7 @@ sqlite3 /home/帳號/fleetdispatch/data/fleetdispatch.sqlite \
 ## 12. 更新主機程式
 
 1. 先備份（第 11 節）。
-2. 下載新版本，覆蓋 `src/`、`schema/`，以及網站根目錄的 `index.php`、`.htaccess`（方法 B 是你複製到 `public_html` 的那兩個檔案）。
+2. 下載新版本，覆蓋 `src/`、`schema/`、`web/`、`vendor/`，以及網站根目錄的 `index.php`、`.htaccess`（方法 B 是你複製到 `public_html` 的那兩個檔案）。
    **保留** `config.php` 與 `data/`（SQLite）。如果改過 `index.php` 開頭的 `$fdAppDir`，更新後要再改一次。
 3. 打開 `https://fleet.example.com/api/v1/info`，確認 `serverVersion` 是新的版本。
 
@@ -367,6 +368,7 @@ sqlite3 /home/帳號/fleetdispatch/data/fleetdispatch.sqlite \
 | 管理功能（改角色、解除配對、刪除配對碼）回主機商的 403 錯誤頁 | 主機的 ModSecurity／防火牆擋住了 `PATCH`、`DELETE` 方法；在 cPanel 的 **ModSecurity** 對這個網域停用，或請主機商放行 |
 | App 顯示「請使用 HTTPS」或憑證錯誤 | 對外網址必須是 HTTPS，且憑證有效、網域相符（第 6 節） |
 | 打開網頁管理的網址卻看到 App 介紹（首頁） | 網址與 `admin_path` 不同（大小寫也要相同），或設成了 `'off'`；沒有網址改寫時網址是 `…/index.php/admin` |
+| 設定兩步驟驗證時顯示「缺少 vendor 資料夾」 | 上傳時漏了 `vendor/` 資料夾；請上傳完整的 `php` 資料夾 |
 | 網頁管理顯示「找不到網頁管理的檔案」 | 上傳時漏了 `web/` 資料夾；請上傳完整的 `php` 資料夾 |
 | 安裝精靈「無法連到資料庫主機」 | 主機名稱或連接埠錯誤；虛擬主機通常是 `localhost`。資料庫在其他主機時，確認它允許從網站主機連線 |
 | 安裝精靈「找不到這個資料庫」或「沒有權限」 | 先在控制台建立資料庫，並把使用者加入資料庫、給予全部權限；名稱通常有帳號前綴（例如 `帳號_fleet`） |

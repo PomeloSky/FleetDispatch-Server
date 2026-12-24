@@ -23,6 +23,8 @@ final class Config
         public readonly ?string $adminPath = Web::DEFAULT_ADMIN_PATH,
         /** 修改前後歷史保留的天數（1.2.0）：0 是不自動刪除（預設）；否則至少 30 天。 */
         public readonly int $historyRetentionDays = 0,
+        /** 暫時不要求兩步驟驗證（1.3.0）：驗證器與恢復碼都遺失時，由管理部署設定的人開啟（docs/two-step.md §5）。 */
+        public readonly bool $totpDisabled = false,
     ) {
     }
 
@@ -88,6 +90,7 @@ final class Config
             self::proxyHops($data['trust_proxy'] ?? 0),
             $adminPath,
             $retention,
+            ($data['totp_disabled'] ?? false) === true,
         );
     }
 

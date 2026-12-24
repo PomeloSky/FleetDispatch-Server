@@ -29,6 +29,7 @@ final class Db
         ['fd_devices', 'client_os', 'TEXT', 'VARCHAR(40) NULL'],
         ['fd_devices', 'last_sync_at', 'INTEGER', 'BIGINT NULL'],
         ['fd_devices', 'last_write_at', 'INTEGER', 'BIGINT NULL'],
+        ['fd_devices', 'mfa_at', 'INTEGER', 'BIGINT NULL'],
         ['fd_audit', 'outcome', "TEXT NOT NULL DEFAULT 'ok'", "VARCHAR(16) NOT NULL DEFAULT 'ok'"],
     ];
 

@@ -130,3 +130,6 @@ export function parseRetentionDays(raw: string | number | undefined | null): { d
   if (n < 30) return { days: 30, error: `修改前後歷史的保留天數最少 30 天，已改用 30 天` };
   return { days: n };
 }
+
+/** 開關設定（環境變數）：`1`、`true`、`on`、`yes` 是開啟，其他（包括沒有設定）是關閉。 */
+export const isOn = (raw: string | undefined | null): boolean => /^(1|true|on|yes)$/i.test((raw ?? '').trim());
