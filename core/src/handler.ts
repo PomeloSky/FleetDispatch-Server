@@ -21,7 +21,7 @@ import {
 import { SERVER_VERSION } from './version.ts';
 import { acceptsHtml, adminResponse, homeResponse, isHome, matchAdmin } from './web.ts';
 import {
-  CSRF_HEADER, WEB_SESSION_LIFETIME, WEB_TOUCH_INTERVAL_MS, clearSessionCookie, crossSite, csrfToken, isJsonContent,
+  CSRF_HEADER, WEB_SESSION_LIFETIME, WEB_TOUCH_INTERVAL_MS, clearSessionCookie, crossSite, csrfToken, isJsonContent, isSecureRequest,
   readSessionCookie, sessionCookie, webExpiry, webSessionKind,
 } from './web-session.ts';
 import type { WebSessionKind } from './web-session.ts';
@@ -296,6 +296,8 @@ export class Api {
     const is = (method: string, pattern: string) => m === method && route[0] === pattern;
 
     if (is('GET', 'info')) return json(await this.info());
+    // 1.3.0：設定為只接受 HTTPS 時，連線資訊以外的端點都不處理（docs/deployment-security.md §1）
+    if (this.config.requireHttps && !isSecureRequest(request)) throw new ApiError(403, 'https_required', '這台主機只接受 HTTPS 連線，請改用 https:// 的網址');
     if (is('POST', 'pair')) return json(await this.pair(await readJson(request)));
     if (is('POST', 'web/login')) {
       requireWebRequest(request);
@@ -347,7 +349,7 @@ export class Api {
       if (is('POST', 'admin/totp/recovery-codes')) return json(await this.totpRecoveryCodes(session, await readJson(request)));
       if (is('POST', 'admin/totp/disable')) return json(await this.totpDisable(session, await readJson(request)));
       if (is('GET', 'admin/audit/export')) return this.exportAudit(session, url);
-      if (is('GET', 'admin/health')) return json(await health(this.repo, this.config));
+      if (is('GET', 'admin/health')) return json(await health(this.repo, this.config, request));
       const admin = new AdminApi(this.repo, session);
       if (is('GET', 'admin/schema')) return json(admin.schema());
       if (is('GET', 'admin/records')) return json(await admin.list(url));

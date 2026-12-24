@@ -53,7 +53,7 @@ docs/          協定規格與各部署方式的架設說明
 ```
 
 - 協定規格：[docs/protocol.md](docs/protocol.md)（HTTP JSON API v1）；同步一致性 [docs/sync-consistency.md](docs/sync-consistency.md)、
-  授權規則 [docs/authorization.md](docs/authorization.md)、兩步驟驗證 [docs/two-step.md](docs/two-step.md)、稽核與修改歷史 [docs/audit-history.md](docs/audit-history.md)、網頁管理的資料 [docs/admin-management.md](docs/admin-management.md)、報表 [docs/reports.md](docs/reports.md)、
+  授權規則 [docs/authorization.md](docs/authorization.md)、兩步驟驗證 [docs/two-step.md](docs/two-step.md)、部署安全 [docs/deployment-security.md](docs/deployment-security.md)、稽核與修改歷史 [docs/audit-history.md](docs/audit-history.md)、網頁管理的資料 [docs/admin-management.md](docs/admin-management.md)、報表 [docs/reports.md](docs/reports.md)、
   資料表升級 [docs/migration.md](docs/migration.md)、安全檢查 [docs/security-review.md](docs/security-review.md)、
   發布檢查與提交身分 [docs/release-checklist.md](docs/release-checklist.md)。
 - 相容性測試：**只對本機新建、空的主機執行**（測試會建立管理員並寫入資料；不要對正式主機執行）：

@@ -74,6 +74,8 @@
   const HEALTH_ISSUE = {
     'schema-mismatch': ['資料表版本與程式不一致', '請重新整理一次；仍然出現時請查看主機的日誌。'],
     'corrupt-records': ['內容損壞的資料', '這些資料無法讀取，不會送到 App。請先備份，再從最近的備份還原。'],
+    'insecure-transport': ['目前的連線沒有加密（HTTP）', '同一個網路上的人可以看到登入資料與車隊資料，內部網路也一樣。請依架設文件設定 HTTPS，再改用 https:// 的網址；已經設定反向代理時，請讓它送出 X-Forwarded-Proto。'],
+    'proxy-untrusted': ['沒有設定反向代理的層數', '請求經過反向代理，但主機把所有裝置當成同一個來源：一個人輸入錯誤太多次會擋住所有人。請設定 FD_TRUST_PROXY（PHP 是 trust_proxy）。'],
     'no-app-admin': ['沒有 App 是管理員', '只有瀏覽器是管理員時，登入到期或清除瀏覽器資料後就要用設定碼恢復。建議讓一台手機或平板也成為管理員。', '#codes', '建立配對碼'],
     'admin-expiring': ['所有管理員的登入都將在 3 天內到期', '請先建立管理員配對碼，或打開 App 同步一次。', '#codes', '建立配對碼'],
     'unsupported-clients': ['有裝置的 App 版本太舊', '請更新到 8.0 以上。', '#devices', '查看裝置'],
@@ -2465,7 +2467,7 @@
   const ADMIN_ACTION = {
     'device:pair': '配對裝置', 'device:web-login': '登入網頁管理', 'device:web-upgrade': '網頁登入改用 Cookie', 'device:unpair': '自行解除配對（登出）',
     'device:update': '變更裝置的角色或綁定', 'device:revoke': '解除裝置的配對', 'pairingCode:create': '建立配對碼', 'pairingCode:delete': '撤銷配對碼',
-    'server:rename': '變更主機名稱', 'device:web-revoke': '撤銷網頁登入', 'device:web-revoke-all': '撤銷其他網頁登入', 'audit:export': '匯出稽核紀錄',
+    'server:rename': '變更主機名稱', 'server:upgrade': '升級資料表', 'server:backup': '備份資料庫', 'server:restore': '還原資料庫', 'server:reset-admins': '以維護指令撤銷所有管理員', 'device:web-revoke': '撤銷網頁登入', 'device:web-revoke-all': '撤銷其他網頁登入', 'audit:export': '匯出稽核紀錄',
     'device:denied': '權限不足的請求', 'report:export': '匯出報表', 'totp:enable': '啟用兩步驟驗證', 'totp:disable': '停用兩步驟驗證',
     'totp:create': '新增驗證器', 'totp:delete': '移除驗證器', 'totp:recovery-new': '重新產生恢復碼', 'totp:verify': '重新驗證（敏感操作）',
   };
@@ -2549,6 +2551,7 @@
       card('版本', null, facts(
         ['主機版本', r.server.serverVersion], ['部署方式', VARIANT[r.server.variant] || r.server.variant], ['執行環境', r.server.runtime],
         ['資料庫', r.server.database], ['資料表版本', `${r.server.schemaVersion}（這個版本需要 ${r.server.expectedSchemaVersion}）`],
+        ['連線', `${r.security.https ? 'HTTPS' : 'HTTP（沒有加密）'}${r.security.requireHttps ? '，只接受 HTTPS' : ''}`],
         ['建立日期', fmtDate(r.server.createdAt)], ['修改歷史保留', r.server.historyRetentionDays ? `${r.server.historyRetentionDays} 天` : '不自動刪除'])),
       card('同步', null, h('div', { class: 'stats' }, stat('24 小時套用', s.applied), stat('版本衝突', s.conflict), stat('被拒絕', s.rejected), stat('略過', s.ignored)),
         facts(['最近一次寫入', fmtAgo(r.sync.lastWriteAt)], ['最近一次同步', fmtAgo(r.sync.lastSyncAt)], ['24 小時登入失敗', `${r.sync.failedLogins24h} 次`])),

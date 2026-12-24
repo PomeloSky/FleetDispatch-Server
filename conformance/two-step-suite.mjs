@@ -220,7 +220,8 @@ export async function twoStepSuite(t, h) {
     assert.equal(fresh.length, 10);
     expectError(await asAdmin('POST', 'admin/totp/verify', { recoveryCode: recovery[4] }), 403, 'totp_invalid');
     const health = ok(await asAdmin('GET', 'admin/health'));
-    assert.deepEqual(health.security, { totp: true, authenticators: 1, recoveryCodesLeft: 10 });
+    const { https: _https, requireHttps: _requireHttps, ...twoStep } = health.security;
+    assert.deepEqual(twoStep, { totp: true, authenticators: 1, recoveryCodesLeft: 10 });
     assert.ok(!health.issues.some((i) => /totp|recovery/.test(i.code)));
 
     const off = ok(await asAdmin('POST', 'admin/totp/disable', { recoveryCode: fresh[0] }));

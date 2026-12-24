@@ -14,6 +14,7 @@
     "check:web": "node scripts/build-web.mjs --check && node --check web/admin.js",
     "docker:dev": "FD_DATA_DIR=./data FD_HOST=127.0.0.1 node docker/src/server.ts",
     "cf:dev": "wrangler dev --config cloudflare/wrangler.toml --local",
+    "cf:precheck": "node scripts/precheck-d1.mjs",
     "cf:deploy": "wrangler deploy --config cloudflare/wrangler.toml",
     "test:conformance": "node --test conformance/api.test.mjs conformance/web.test.mjs"
   },

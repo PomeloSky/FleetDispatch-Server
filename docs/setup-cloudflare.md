@@ -126,6 +126,8 @@ npx wrangler d1 execute fleetdispatch --remote --config cloudflare/wrangler.toml
 ```sh
 git pull
 npm install
+npx wrangler d1 export fleetdispatch --remote --config cloudflare/wrangler.toml --output fleetdispatch-backup.sql
+npm run cf:precheck   # 升級預檢（只讀取；docs/migration.md）
 npm run cf:deploy
 ```
 

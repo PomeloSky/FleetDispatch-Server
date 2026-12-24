@@ -39,6 +39,10 @@ return [
     // 兩步驟驗證的救援：驗證器與恢復碼都遺失時暫時設為 true，登入後在「主機設定 › 兩步驟驗證」停用或重新設定，再刪除這一行。
     // 'totp_disabled' => true,
 
+    // 只接受 HTTPS（docs/deployment-security.md §1）：設為 true 時，用 http:// 連線的 App 與網頁管理都不能登入或同步。
+    // 先確認 HTTPS 可以使用，再刪除下一行開頭的 //。
+    // 'require_https' => true,
+
     // 前面有幾層「你自己控制的」反向代理（用來取得真實的來源 IP，配對嘗試次數限制會用到）：
     //   0 = PHP 直接面對網際網路（一般虛擬主機、Apache／nginx 直接跑 PHP）：不採信 X-Forwarded-For。
     //   1 = 前面剛好有一層反向代理（例如 Cloudflare 代理、另一台 nginx、主機商的 nginx 前端）。

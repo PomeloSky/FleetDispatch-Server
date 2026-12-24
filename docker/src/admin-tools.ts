@@ -4,12 +4,15 @@
 //   docker compose exec fleetdispatch node docker/src/admin-tools.ts reset-admins
 //   docker compose exec fleetdispatch node docker/src/admin-tools.ts setup-token
 //   docker compose run --rm fleetdispatch node docker/src/admin-tools.ts restore backups/<檔名>.sqlite   （主機必須先停止）
+//   docker compose run --rm fleetdispatch node docker/src/admin-tools.ts precheck [--json]   （升級預檢；建置新版本之後、重新啟動之前）
 //
 // 本機開發時以 FD_DATA_DIR 指定資料夾。
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { accessSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statfsSync, statSync } from 'node:fs';
+import { basename, isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+
+import { type CheckItem, formatReport, upgradeCheck } from '../../core/src/upgrade-check.ts';
 
 const dataDir = process.env.FD_DATA_DIR ?? '/data';
 const dbPath = join(dataDir, 'fleetdispatch.sqlite');
@@ -25,7 +28,43 @@ function open(): DatabaseSync {
   return db;
 }
 
+/** 維護操作的稽核紀錄（1.3.0，docs/audit-history.md §3）。舊版本的資料庫還沒有 outcome 欄位時不寫。 */
+function audit(db: DatabaseSync, operation: string, summary: Record<string, unknown>): void {
+  const hasOutcome = db.prepare(`SELECT 1 FROM pragma_table_info('fd_audit') WHERE name = 'outcome'`).get() !== undefined;
+  if (!hasOutcome) return;
+  db.prepare(`INSERT INTO fd_audit (at, device_id, device_name, entity, entity_id, operation, summary, outcome) VALUES (?, '', '主機的維護指令', 'server', '', ?, ?, 'ok')`)
+    .run(Date.now(), operation, JSON.stringify(summary));
+}
+
+/** 升級預檢的環境項目：備份的空間與寫入權限。 */
+function environmentChecks(pending: boolean): CheckItem[] {
+  const items: CheckItem[] = [];
+  const add = (code: string, level: CheckItem['level'], message: string) => items.push({ code, level, message });
+  try {
+    accessSync(dataDir, constants.W_OK);
+  } catch {
+    add('data-not-writable', 'error', `資料夾 ${dataDir} 不能寫入：升級前的備份與資料庫都需要寫入。`);
+  }
+  if (pending) {
+    const size = statSync(dbPath).size;
+    const fs = statfsSync(dataDir);
+    const free = Number(fs.bavail) * Number(fs.bsize);
+    if (free < size * 2) add('disk-space', 'error', `可用空間不足：升級前的備份需要約 ${Math.ceil(size / 1048576)} MB，目前剩 ${Math.floor(free / 1048576)} MB。`);
+    add('backup-automatic', 'info', '啟動新版本時會先自動備份在同一個資料夾；仍建議另外保存一份（admin-tools.ts backup）。');
+  }
+  return items;
+}
+
 switch (command) {
+  case 'precheck': {
+    // 唯讀開啟；主機執行中也可以使用
+    const db = existsSync(dbPath) ? new DatabaseSync(dbPath, { readOnly: true, timeout: 5000 }) : new DatabaseSync(':memory:');
+    const report = await upgradeCheck(async <T>(sql: string) => db.prepare(sql).all() as T[], environmentChecks);
+    db.close();
+    console.log(process.argv.includes('--json') ? JSON.stringify(report, null, 2) : formatReport(report));
+    process.exit(report.ok ? 0 : 2);
+    break;
+  }
   case 'backup': {
     // VACUUM INTO 產生一致的完整副本，主機執行中也可以使用。
     const dir = join(dataDir, 'backups');
@@ -34,6 +73,7 @@ switch (command) {
     const file = join(dir, `fleetdispatch-${stamp}.sqlite`);
     const db = open();
     db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
+    audit(db, 'backup', { file: basename(file) });
     db.close();
     console.log(`已備份：${file}`);
     break;
@@ -42,6 +82,9 @@ switch (command) {
     // 撤銷所有管理員裝置；之後設定碼重新生效，可以讓新的裝置成為管理員。資料不受影響。
     const db = open();
     const result = db.prepare(`UPDATE fd_devices SET revoked_at = ?, token_hash = NULL WHERE role = 'admin' AND revoked_at IS NULL`).run(Date.now());
+    // 這些管理員建立、還沒有使用的配對碼一併失效
+    const codes = db.prepare(`DELETE FROM fd_pairing_codes WHERE used_at IS NULL AND created_by IN (SELECT device_id FROM fd_devices WHERE role = 'admin' AND revoked_at IS NOT NULL)`).run();
+    audit(db, 'reset-admins', { count: Number(result.changes), codes: Number(codes.changes) });
     db.close();
     console.log(`已撤銷 ${Number(result.changes)} 台管理員裝置。請在 App 以設定碼重新連線，成為管理員。`);
     break;
@@ -68,6 +111,9 @@ switch (command) {
     if (existsSync(dbPath)) copyFileSync(dbPath, join(dataDir, `fleetdispatch.before-restore-${Date.now()}.sqlite`));
     for (const suffix of ['-wal', '-shm']) rmSync(dbPath + suffix, { force: true });
     copyFileSync(source, dbPath);
+    const restored = open();
+    audit(restored, 'restore', { file: basename(source) });
+    restored.close();
     console.log(`已從 ${source} 還原。原本的資料庫另存為 fleetdispatch.before-restore-*.sqlite。`);
     break;
   }
@@ -76,11 +122,15 @@ switch (command) {
       console.log('設定碼由環境變數 FD_SETUP_TOKEN 提供（請查看 compose.yaml）。');
       break;
     }
+    if (process.env.FD_SETUP_TOKEN_FILE) {
+      console.log('設定碼在 FD_SETUP_TOKEN_FILE 指定的檔案。');
+      break;
+    }
     const file = join(dataDir, 'setup-token.txt');
     console.log(existsSync(file) ? readFileSync(file, 'utf8').trim() : '尚未產生設定碼（主機至少要啟動過一次）。');
     break;
   }
   default:
-    console.log('用法：node docker/src/admin-tools.ts <backup|restore <檔案>|reset-admins|setup-token>');
+    console.log('用法：node docker/src/admin-tools.ts <precheck [--json]|backup|restore <檔案>|reset-admins|setup-token>');
     process.exit(command ? 1 : 0);
 }

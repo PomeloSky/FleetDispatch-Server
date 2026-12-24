@@ -22,7 +22,7 @@ NODE=$(cd "$NODE" && pwd)
 
 wait_ready() { for _ in $(seq 1 120); do curl -sf "$1" > /dev/null && return 0; sleep 0.5; done; echo "主機沒有啟動：$1" >&2; return 1; }
 conformance() { FD_BASE=$1 FD_SETUP_TOKEN=$TOKEN FD_ADMIN_PATH=$ADMIN node --test conformance/api.test.mjs conformance/web.test.mjs; }
-LOCAL_TESTS="conformance/two-step-local.test.mjs conformance/migration-v3-local.test.mjs conformance/web-session-local.test.mjs conformance/rate-limit-local.test.mjs conformance/history-retention-local.test.mjs"
+LOCAL_TESTS="conformance/deployment-local.test.mjs conformance/two-step-local.test.mjs conformance/migration-v3-local.test.mjs conformance/web-session-local.test.mjs conformance/rate-limit-local.test.mjs conformance/history-retention-local.test.mjs"
 
 run_node() (
   tmp=$(mktemp -d); pid=
@@ -41,6 +41,7 @@ run_cloudflare() (
     --var "FD_SETUP_TOKEN:$TOKEN" --var "FD_ADMIN_PATH:$ADMIN" > "$tmp/wrangler.log" 2>&1 & pid=$!
   wait_ready http://127.0.0.1:18787/api/v1/info || { cat "$tmp/wrangler.log"; exit 1; }
   conformance http://127.0.0.1:18787 || { tail -50 "$tmp/wrangler.log"; exit 1; }
+  node --test conformance/migration-d1.test.mjs
 )
 
 php_image() {
@@ -70,7 +71,7 @@ php_inner() {
     FD_DB_USER=fleetdispatch FD_DB_PASSWORD=fd-local-password node --test conformance/php-install.test.mjs
   # shellcheck disable=SC2086
   if [ "$1" = sqlite ]; then FD_LOCAL_VARIANTS=php node --test conformance/migration-php.test.mjs $LOCAL_TESTS
-  else FD_LOCAL_VARIANTS=mysql FD_DB_HOST=$FD_DB FD_DB_NAME=fd_migrate FD_DB_USER=fleetdispatch FD_DB_PASSWORD=fd-local-password node --test conformance/migration-v3-local.test.mjs; fi
+  else FD_LOCAL_VARIANTS=mysql FD_DB_HOST=$FD_DB FD_DB_NAME=fd_migrate FD_DB_USER=fleetdispatch FD_DB_PASSWORD=fd-local-password node --test --test-concurrency=1 conformance/migration-v3-local.test.mjs conformance/deployment-local.test.mjs; fi
 }
 
 php_run() { # 版本 類型 [docker 參數…]
@@ -81,6 +82,8 @@ php_run() { # 版本 類型 [docker 參數…]
 
 run_php_sqlite() { php_image "$1"; php_run "$1" sqlite; }
 
+# 文件（docs/setup-php-mysql.md §4）建議的最小權限：整套測試與安裝精靈都以這些權限執行（遷移測試要清空資料庫，另外給全部權限）
+LEAST='SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX'
 run_php_mysql() (
   name=fd-test-$$; php_image "$1"
   trap 'docker rm -f $name > /dev/null 2>&1; docker network rm $name > /dev/null 2>&1' EXIT
@@ -89,7 +92,8 @@ run_php_mysql() (
     -e MYSQL_PASSWORD=fd-local-password "$2" > /dev/null
   cli=mysql; case $2 in mariadb*) cli=mariadb;; esac
   for _ in $(seq 1 90); do docker exec "$name" $cli -h 127.0.0.1 -ufleetdispatch -pfd-local-password fleetdispatch -e 'SELECT 1' > /dev/null 2>&1 && break; sleep 1; done
-  docker exec "$name" $cli -uroot -proot-local -e "CREATE DATABASE fd_install CHARACTER SET utf8mb4; GRANT ALL PRIVILEGES ON fd_install.* TO 'fleetdispatch'@'%'; CREATE DATABASE fd_migrate CHARACTER SET utf8mb4; GRANT ALL PRIVILEGES ON fd_migrate.* TO 'fleetdispatch'@'%'; FLUSH PRIVILEGES;" 2> /dev/null
+  docker exec "$name" $cli -uroot -proot-local -e "REVOKE ALL PRIVILEGES ON fleetdispatch.* FROM 'fleetdispatch'@'%'; GRANT $LEAST ON fleetdispatch.* TO 'fleetdispatch'@'%'; \
+    CREATE DATABASE fd_install CHARACTER SET utf8mb4; GRANT $LEAST ON fd_install.* TO 'fleetdispatch'@'%'; CREATE DATABASE fd_migrate CHARACTER SET utf8mb4; GRANT ALL PRIVILEGES ON fd_migrate.* TO 'fleetdispatch'@'%'; FLUSH PRIVILEGES;"
   php_run "$1" mysql --network "$name" -e "FD_DB=$name"
 )
 

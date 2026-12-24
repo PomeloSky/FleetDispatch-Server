@@ -8,7 +8,7 @@ import type { ServerConfig, Session } from './types.ts';
 import { ApiError, ENTITIES, VEHICLE_CHILDREN } from './types.ts';
 import { badRequest, intParam, isObject, normalizeUuid, nowMs, parseObject } from './util.ts';
 import { SERVER_VERSION } from './version.ts';
-import { webSessionKind } from './web-session.ts';
+import { isLoopbackRequest, isSecureRequest, webSessionKind } from './web-session.ts';
 
 const DAY = 24 * 3600 * 1000;
 /** 超過這麼久沒有連線的有效裝置列為「很久沒有連線」。 */
@@ -27,7 +27,7 @@ export const isUsable = (d: DeviceRow, now: number): boolean =>
   d.revoked_at === null && d.token_hash !== null && Number(d.token_expires_at ?? 0) > now;
 
 /** `GET /admin/health`（只讀取，不改資料） */
-export async function health(repo: Repo, config: ServerConfig) {
+export async function health(repo: Repo, config: ServerConfig, request: Request) {
   const now = nowMs();
   const [db, schemaVersion, createdAt, counts, history, audit, processed, locations, cursor, lastWriteAt, outcomes, failures, denied, corrupt, orphans, devices, totp, recoveryCodes] = [
     await repo.db.describe(),
@@ -61,11 +61,15 @@ export async function health(repo: Repo, config: ServerConfig) {
   };
 
   const issues: HealthIssue[] = [];
+  const https = isSecureRequest(request);
   const add = (code: string, severity: HealthIssue['severity'], count: number) => {
     if (count > 0) issues.push({ code, severity, count });
   };
   add('schema-mismatch', 'error', schemaVersion === SCHEMA_VERSION ? 0 : 1);
   add('corrupt-records', 'error', corrupt);
+  // 內部網路也算沒有加密；只有在主機上直接開啟（loopback）不提醒
+  add('insecure-transport', 'warning', !https && !isLoopbackRequest(request) ? 1 : 0);
+  add('proxy-untrusted', 'warning', config.trustedProxies === 0 && request.headers.has('X-Forwarded-For') ? 1 : 0);
   add('no-app-admin', 'warning', appAdmins.length === 0 ? 1 : 0);
   add('admin-expiring', 'warning', admins.length > 0 && admins.every((d) => Number(d.token_expires_at) - now < ADMIN_EXPIRY_MS) ? admins.length : 0);
   add('totp-suspended', 'warning', totp.length > 0 && config.totpDisabled ? 1 : 0);
@@ -95,7 +99,7 @@ export async function health(repo: Repo, config: ServerConfig) {
       active: active.length, admins: admins.length, stale: stale.length, web: byCompat('web'), current: byCompat('current'),
       limited: byCompat('limited'), unsupported: byCompat('unsupported'), unknown: byCompat('unknown'),
     },
-    security: { totp: totp.length > 0 && !config.totpDisabled, authenticators: totp.length, recoveryCodesLeft: totp.length > 0 ? recoveryCodes : 0 },
+    security: { totp: totp.length > 0 && !config.totpDisabled, authenticators: totp.length, recoveryCodesLeft: totp.length > 0 ? recoveryCodes : 0, https, requireHttps: config.requireHttps },
     issues,
   };
 }

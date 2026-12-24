@@ -29,5 +29,6 @@ require_once __DIR__ . '/AdminApi.php';
 require_once __DIR__ . '/HostAdmin.php';
 require_once __DIR__ . '/Totp.php';
 require_once __DIR__ . '/TwoStep.php';
+require_once __DIR__ . '/UpgradeCheck.php';
 require_once __DIR__ . '/Api.php';
 require_once __DIR__ . '/App.php';

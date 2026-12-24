@@ -103,6 +103,8 @@ server {
 - **Synology**：控制台 › 登入入口 › 進階 › 反向代理伺服器，來源 `HTTPS` ＋你的網域、目的地 `HTTP localhost:8080`；憑證在 控制台 › 安全性 › 憑證 申請 Let's Encrypt。
 - **Cloudflare Tunnel**：不需要開放連接埠；在 Cloudflare Zero Trust 建立 Tunnel，Public Hostname 指向 `http://localhost:8080`。
 
+確認 HTTPS 可以使用之後，建議把 `FD_REQUIRE_HTTPS` 設為 `"1"`，主機就不再處理沒有加密的請求。其他設定見 [`deployment-security.md`](deployment-security.md)。
+
 ### C. 只在區域網路內使用
 
 直接使用 `http://<這台主機的區域網路 IP>:8080`。App 會提醒連線未加密，確認後可以使用；資料與權杖不加密，只建議用在測試或可信任的內部網路。
@@ -164,7 +166,10 @@ docker compose exec fleetdispatch node docker/src/admin-tools.ts reset-admins
 ```sh
 docker compose exec fleetdispatch node docker/src/admin-tools.ts backup
 git pull
-docker compose up -d --build
+docker compose build
+# 升級預檢（只讀取；docs/migration.md）
+docker compose run --rm --no-deps fleetdispatch node docker/src/admin-tools.ts precheck
+docker compose up -d
 ```
 
 ## 10. 疑難排解
@@ -174,6 +179,8 @@ docker compose up -d --build
 | App 顯示「請使用 HTTPS」 | 對外網址必須是 HTTPS（第 5 節）；只有區域網路位址可以用 http |
 | App 顯示「主機的 HTTPS 憑證無效」 | 憑證過期、網域不符或使用自簽憑證；請使用 Let's Encrypt 等公開憑證 |
 | App 顯示「無法連線到主機」 | 防火牆或路由器沒有開放連接埠、反向代理設定錯誤；先在主機上 `curl http://localhost:8080/api/v1/info` 確認容器正常 |
+| 「這台主機只接受 HTTPS 連線」 | 開啟了 `FD_REQUIRE_HTTPS`：改用 `https://` 的網址；已經是 HTTPS 時，反向代理要送出 `X-Forwarded-Proto: https` |
+| 啟動紀錄顯示 `Read-only file system` | `compose.yaml` 的檔案系統是唯讀，只能寫入 `/data`；自己加的設定要寫入其他位置時，請另外掛載資料夾 |
 | 輸入設定碼後顯示錯誤 | 設定碼打錯；或主機已經有管理員（設定碼只在沒有管理員時有效，其他裝置請用配對碼） |
 | 「嘗試太多次，請稍後再試」 | 同一個 IP 在 15 分鐘內配對失敗 10 次，等 15 分鐘。放在反向代理後面卻沒有設 `FD_TRUST_PROXY=1` 時，所有裝置會被當成同一個 IP |
 | 「此裝置已被解除配對」 | 管理員解除了這台裝置，或權杖 90 天未使用而過期；請管理員建立新的配對碼重新連線 |

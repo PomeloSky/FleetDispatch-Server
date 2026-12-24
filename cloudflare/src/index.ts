@@ -17,6 +17,8 @@ interface Env {
   FD_HISTORY_RETENTION_DAYS?: string;
   /** `1`：暫時不要求兩步驟驗證（docs/two-step.md §5）。 */
   FD_TOTP_DISABLED?: string;
+  /** `1`：只接受 HTTPS（docs/deployment-security.md §1）。 */
+  FD_REQUIRE_HTTPS?: string;
 }
 
 class D1Db implements SqlDb {
@@ -82,6 +84,8 @@ export default {
       adminPath: admin.path,
       historyRetentionDays: retention.days,
       totpDisabled: isOn(env.FD_TOTP_DISABLED),
+      requireHttps: isOn(env.FD_REQUIRE_HTTPS),
+      trustedProxies: null,
     };
     return handleRequest(request, { db, config, clientIp: request.headers.get('CF-Connecting-IP') ?? '' });
   },

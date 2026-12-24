@@ -157,6 +157,10 @@ final class Api
         if ($is('GET', 'info')) {
             return Response::json($this->info());
         }
+        // 1.3.0：設定為只接受 HTTPS 時，連線資訊以外的端點都不處理（docs/deployment-security.md §1）
+        if ($this->config->requireHttps && !$this->req->isHttps()) {
+            throw new ApiError(403, 'https_required', '這台主機只接受 HTTPS 連線，請改用 https:// 的網址');
+        }
         if ($is('POST', 'pair')) {
             return Response::json($this->pair($this->readJson()));
         }
@@ -260,7 +264,7 @@ final class Api
                 return $this->exportAudit($s);
             }
             if ($is('GET', 'admin/health')) {
-                return Response::json(HostAdmin::health($this->repo, $this->db, $this->config));
+                return Response::json(HostAdmin::health($this->repo, $this->db, $this->config, $this->req));
             }
             $admin = new AdminApi($this->repo, $this->db, $s, $this->req);
             if ($is('GET', 'admin/schema')) {

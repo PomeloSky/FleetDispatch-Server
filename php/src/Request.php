@@ -83,7 +83,7 @@ final class Request
     }
 
     /**
-     * 這個請求是不是 HTTPS（包含前面的反向代理以 X-Forwarded-Proto 告知的）。只用於安裝精靈的提醒與登入 Cookie 的 Secure 屬性
+     * 這個請求是不是 HTTPS（包含前面的反向代理以 X-Forwarded-Proto 告知的）。用於安裝精靈與主機健康的提醒、登入 Cookie 的 Secure 屬性與 require_https
      * （偽造只影響偽造的人自己）。
      */
     public function isHttps(): bool
@@ -97,6 +97,12 @@ final class Request
         }
         $proto = explode(',', self::serverString($this->server, 'HTTP_X_FORWARDED_PROTO') ?? '')[0];
         return strtolower(trim($proto)) === 'https';
+    }
+
+    /** 以這台主機自己的位址開啟（連線不經過網路）。 */
+    public function isLoopback(): bool
+    {
+        return preg_match('/^(localhost|127(\.\d+){3}|\[::1\])(:\d+)?\z/i', self::serverString($this->server, 'HTTP_HOST') ?? '') === 1;
     }
 
     /** 一般的請求標頭（例如 Cookie、Sec-Fetch-Site、X-FleetDispatch-CSRF）；沒有時回傳 null。 */
