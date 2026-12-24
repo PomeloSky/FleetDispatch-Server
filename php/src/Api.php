@@ -937,7 +937,12 @@ final class Api
             $results[] = $result;
         }
         if ($written) {
-            $this->repo->recordActivity($s->deviceId, ['writeAt' => Util::nowMs()]);
+            // 只是管理用的紀錄：失敗不影響已經套用的事件
+            try {
+                $this->repo->recordActivity($s->deviceId, ['writeAt' => Util::nowMs()]);
+            } catch (\PDOException $e) {
+                App::logThrowable($e);
+            }
         }
         return ['results' => $results, 'cursor' => $this->repo->currentSeq()];
     }

@@ -50,6 +50,7 @@ Node 24.24.0、npm ci（package-lock.json）、Docker 29.10.2、Playwright 1.63.
 | 2026-12-25 | 資料表版本 4、E01、E02（Node 24.24.0） | node 67、cloudflare 61、php-sqlite 76、php-mysql 8.4／MariaDB 10.6 73、php-mysql 8.1／MySQL 8.0 73，0 失敗；瀏覽器 check-admin-ui 53 項、check-admin-host 11 項通過 |
 | 2026-12-25 | E05、E06 | node 69、cloudflare 63、php-sqlite 78、php-mysql 8.4／MariaDB 10.6 75、php-mysql 8.1／MySQL 8.0 75，0 失敗；瀏覽器 53＋18 項通過 |
 | 2026-12-25 | ZT04 授權清單與負向測試 | node 77、cloudflare 70、php-sqlite 85、php-mysql 8.4／MariaDB 10.6 82、php-mysql 8.1／MySQL 8.0 82，0 失敗；瀏覽器 53＋18 項通過 |
+| 2026-12-25 | 升級時的並行請求、裝置活動寫入失敗、稽核摘要比對 | node 79、cloudflare 70、php-sqlite 87、php-mysql 8.4／MariaDB 10.6 83、php-mysql 8.1／MySQL 8.0 83，0 失敗 |
 
 基準與 P0-09 的本機測試是以 Node 22.24.0 執行主機與測試程式（之後 `scripts/test-local.sh` 會檢查，低於 24 就停止）；同一份程式在 Actions 51620637212 以 Node 24 跑過，五種組合全部通過。
 
@@ -62,6 +63,7 @@ Node 24.24.0、npm ci（package-lock.json）、Docker 29.10.2、Playwright 1.63.
 | 空的資料庫 | PASS | PASS | PASS | PASS | PASS |
 | 1.2.0 → 1.3.0（資料、登入、稽核、歷史不變） | PASS | PASS | PASS | PASS | NOT RUN |
 | 升級中斷後重新啟動、再次啟動 | PASS | PASS | PASS | PASS | NOT RUN |
+| 升級時同時進來的 24 個請求（三輪） | PASS（六個執行環境） | PASS | PASS | PASS | NOT RUN（共用程式同左） |
 | 1.1.0 → 1.3.0（跳版） | PASS | PASS | NOT RUN | NOT RUN | NOT RUN |
 
 ## 審查紀錄

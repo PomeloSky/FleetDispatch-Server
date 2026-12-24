@@ -428,11 +428,8 @@ export async function adminSuite(t, h) {
     const driverAudit = audit.filter((a) => a.entity === 'driver' && a.entityId === ids.dA);
     assert.ok(driverAudit.length >= 2);
     for (const a of driverAudit.filter((x) => x.summary !== '')) {
-      assert.deepEqual(Object.keys(JSON.parse(a.summary)).sort(), ['entityUUID', 'name'], '稽核摘要只有 UUID 與姓名');
-      // 比對完整的個資值（只比對片段時，隨機 UUID 可能剛好含有 0912、0987 或 A123）
-      for (const secret of ['0912-345-678', '0987-654-321', 'A123456789', '夜班', '日班']) {
-        assert.ok(!a.summary.includes(secret), `稽核摘要含有個資：${a.summary}`);
-      }
+      // 比對整個摘要，不列舉個資：任何多出來的內容（包括只有一部分的電話或證號）都會失敗
+      assert.deepEqual(JSON.parse(a.summary), { entityUUID: ids.dA, name: '陳大文' }, '稽核摘要只有 UUID 與姓名');
     }
     expectError(await get('admin/history?outcome=nope'), 400, 'invalid_request');
     expectError(await get('admin/history?source=nope'), 400, 'invalid_request');

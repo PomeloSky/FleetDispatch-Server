@@ -724,7 +724,14 @@ export class Api {
     await this.purgeProcessedOccasionally();
     const results: EventResult[] = [];
     for (const raw of list) results.push(await this.applyEvent(s, raw));
-    if (results.some((r) => r.status === 'applied' && r.duplicate !== true)) await this.repo.recordActivity(s.deviceId, { writeAt: nowMs() });
+    if (results.some((r) => r.status === 'applied' && r.duplicate !== true)) {
+      // 只是管理用的紀錄：失敗不影響已經套用的事件
+      try {
+        await this.repo.recordActivity(s.deviceId, { writeAt: nowMs() });
+      } catch (e) {
+        console.error('[fleetdispatch-server] 裝置活動', e);
+      }
+    }
     return { results, cursor: await this.repo.currentSeq() };
   }
 
