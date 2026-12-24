@@ -599,7 +599,7 @@ test('FleetDispatch Server API v1', async (t) => {
     const info = (await api('GET', 'info')).json;
     for (const f of ['idempotency', 'revision', 'history', 'webSession']) assert.ok(info.features.includes(f), f);
     assert.equal(info.schemaVersion, 4);
-    for (const f of ['clientInfo', 'health']) assert.ok(info.features.includes(f), f);
+    for (const f of ['clientInfo', 'health', 'webSessions', 'auditFilter']) assert.ok(info.features.includes(f), f);
   });
 
   await t.test('1.2.0 冪等：同一個事件重送回傳第一次的結果，不重複寫入、不重複稽核與歷史', async () => {

@@ -8,7 +8,7 @@ import type { ClientInfo } from './client-info.ts';
 import { constantTimeEqual, newPairingCode, newToken, normalizePairingCode, sha256Hex } from './crypto.ts';
 import type { DeviceRow, SqlDb } from './db.ts';
 import { Repo } from './db.ts';
-import { health } from './host-admin.ts';
+import { auditCsv, auditFilter, auditJson, health, revokeWebSession, webSessions } from './host-admin.ts';
 import { authorize, outgoingPayload, parseBinding, scopeFields, validateEvent, visible } from './rules.ts';
 import type { DriverBinding, Entity, EventResult, Role, ServerConfig, Session, StoredRecord, SyncEvent } from './types.ts';
 import { ApiError, ENTITIES, ROLES, SNAPSHOT_KEYS, VEHICLE_CHILDREN } from './types.ts';
@@ -30,6 +30,8 @@ const TOUCH_INTERVAL_MS = 3600 * 1000;
 const ACTIVITY_INTERVAL_MS = 5 * 60 * 1000;
 const ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
 const MAX_FAILURES = 10;
+/** 登入與配對失敗的稽核紀錄每小時最多幾筆（所有來源合計）。 */
+const MAX_FAILED_AUDIT = 20;
 const LOCATION_STALE_MS = 300 * 1000;
 const LOCATION_TTL_MS = 30 * 60 * 1000;
 
@@ -98,6 +100,11 @@ const ROUTES: [string, string[]][] = [
   ['admin/reports/export', ['GET']],
   // 1.3.0：主機健康（docs/protocol.md §7.9）
   ['admin/health', ['GET']],
+  // 1.3.0：網頁工作階段（§7.10）、稽核紀錄的匯出（§7.11）
+  ['admin/web-sessions', ['GET']],
+  ['admin/web-sessions/revoke-others', ['POST']],
+  ['admin/web-sessions/*', ['DELETE']],
+  ['admin/audit/export', ['GET']],
 ];
 
 function matchRoute(seg: string[]): [string, string[]] | null {
@@ -287,6 +294,14 @@ export class Api {
       if (is('PATCH', 'admin/server')) return json(await this.rename(session, await readJson(request)));
       if (is('GET', 'admin/audit')) return json(await this.audit(url));
       if (is('GET', 'admin/history')) return json(await this.history(session, url));
+      if (is('GET', 'admin/web-sessions')) return json(await webSessions(this.repo, session));
+      if (is('POST', 'admin/web-sessions/revoke-others')) return json(await this.revokeOtherWebSessions(session));
+      if (is('DELETE', 'admin/web-sessions/*')) {
+        const d = await revokeWebSession(this.repo, session, seg[2]);
+        await this.auditOp(session, 'device', d.device_id, 'web-revoke', { name: d.name, role: d.role });
+        return noContent();
+      }
+      if (is('GET', 'admin/audit/export')) return this.exportAudit(session, url);
       if (is('GET', 'admin/health')) return json(await health(this.repo, this.config));
       const admin = new AdminApi(this.repo, session);
       if (is('GET', 'admin/schema')) return json(admin.schema());
@@ -319,8 +334,9 @@ export class Api {
       setupConfigured: this.config.setupToken !== null,
       // 1.2.0：idempotency（重送同一個事件回傳第一次的結果）、revision（每筆資料的版本、expectedRevision 與 conflict）、
       // history（修改前後歷史）、webSessionwebSession（網頁管理以 Cookie 登入）。
-      // 1.3.0：clientInfo（X-FleetDispatch-Client 回報 App 版本）、health（主機健康）。舊版 App 不使用這些能力，照舊運作。 App 不使用這些能力，照舊運作。
-      features: ['liveLocations', 'audit', 'idempotency', 'revision', 'history', 'webSession', 'clientInfo', 'health'],
+      // 1.3.0：clientInfo（X-FleetDispatch-Client 回報 App 版本）、health（主機健康）、
+      // webSessions（網頁工作階段）、auditFilter（稽核紀錄的篩選、結果與匯出）。舊版 App 不使用這些能力，照舊運作。 App 不使用這些能力，照舊運作。
+      features: ['liveLocations', 'audit', 'idempotency', 'revision', 'history', 'webSession', 'clientInfo', 'health', 'webSessions', 'auditFilter'],
       schemaVersion: await this.repo.schemaVersion(),
       limits: { maxEventsPerRequest: LIMITS.maxEventsPerRequest, maxBodyBytes: LIMITS.maxBodyBytes },
     };
@@ -339,7 +355,7 @@ export class Api {
     if (!code || !deviceId || !deviceName) throw badRequest('需要 code、deviceId（UUID）與 deviceName');
 
     const now = nowMs();
-    const grant = await this.checkCode(code, now);
+    const grant = await this.audited('pair', deviceName, () => this.checkCode(code, now));
     const existing = await this.repo.deviceById(deviceId);
     if (existing && existing.revoked_at === null && existing.token_hash !== null && Number(existing.token_expires_at ?? 0) > now) {
       throw new ApiError(409, 'device_conflict', '這台裝置已經配對；請由管理員先解除配對');
@@ -364,13 +380,50 @@ export class Api {
    * 摘要是 JSON，不含權杖、配對碼本身與駕駛人的個資。
    */
   private async auditOp(
-    actor: { deviceId: string; deviceName: string }, entity: 'device' | 'pairingCode' | 'server', entityId: string, operation: string,
-    summary: Record<string, unknown> | null,
+    actor: { deviceId: string; deviceName: string }, entity: 'device' | 'pairingCode' | 'server' | 'audit', entityId: string, operation: string,
+    summary: Record<string, unknown> | null, outcome: 'ok' | 'failed' = 'ok',
   ): Promise<void> {
     await this.repo.addAudit({
       at: nowMs(), device_id: actor.deviceId, device_name: actor.deviceName, entity, entity_id: entityId, operation,
-      summary: summary === null ? '' : JSON.stringify(summary),
+      summary: summary === null ? '' : JSON.stringify(summary), outcome,
     });
+  }
+
+  /**
+   * 登入與配對失敗的稽核（1.3.0）：記下原因，不記輸入的內容與來源 IP。任何人都能送出錯誤的配對碼，
+   * 所以所有來源合計每小時最多記 [MAX_FAILED_AUDIT] 筆（總次數仍可在主機健康看到）。
+   */
+  private async auditFailure(operation: 'pair' | 'web-login', deviceName: string, reason: string): Promise<void> {
+    if ((await this.repo.failuresSince(nowMs() - 3600 * 1000)) > MAX_FAILED_AUDIT) return;
+    await this.auditOp({ deviceId: '', deviceName }, 'device', '', operation, { reason }, 'failed');
+  }
+
+  /** 執行配對碼的檢查；失敗時留下稽核紀錄再回報原本的錯誤。 */
+  private async audited<T>(operation: 'pair' | 'web-login', deviceName: string, fn: () => Promise<T>): Promise<T> {
+    try {
+      return await fn();
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'invalid_code') await this.auditFailure(operation, deviceName, e.code);
+      throw e;
+    }
+  }
+
+  private async revokeOtherWebSessions(s: Session) {
+    const revoked = await this.repo.revokeOtherWebSessions(s.deviceId, nowMs());
+    if (revoked > 0) await this.auditOp(s, 'device', s.deviceId, 'web-revoke-all', { count: revoked });
+    return { revoked };
+  }
+
+  private async exportAudit(s: Session, url: URL): Promise<Response> {
+    const { filename, body, count, filter } = await auditCsv(this.repo, url);
+    await this.auditOp(s, 'audit', '', 'export', { count, filter });
+    return csvResponse({ filename, body });
+  }
+
+  /** 最後一位管理員的保護擋下的操作也留下紀錄（1.3.0）。 */
+  private async refuseLastAdmin(s: Session, deviceId: string, operation: string, message: string): Promise<never> {
+    await this.auditOp(s, 'device', deviceId, operation, { reason: 'last_admin' }, 'failed');
+    throw new ApiError(409, 'last_admin', message);
   }
 
   /**
@@ -415,7 +468,7 @@ export class Api {
     const kind: WebSessionKind = body.remember === true ? 'remember' : 'session';
 
     const now = nowMs();
-    const grant = await this.checkCode(code, now);
+    const grant = await this.audited('web-login', deviceName, () => this.checkCode(code, now));
     if (grant.role !== 'admin') throw new ApiError(403, 'admin_only', '網頁管理只能用「管理員」的配對碼登入');
     const deviceId = crypto.randomUUID().toUpperCase();
     const token = newToken();
@@ -589,7 +642,7 @@ export class Api {
 
   private async unpairSelf(request: Request, s: Session): Promise<Response> {
     if (!(await this.repo.revokeDevice(s.deviceId, nowMs()))) {
-      throw new ApiError(409, 'last_admin', '最後一位可以使用的管理員不能解除配對');
+      return this.refuseLastAdmin(s, s.deviceId, 'unpair', '最後一位可以使用的管理員不能解除配對');
     }
     await this.auditOp(s, 'device', s.deviceId, 'unpair', { role: s.role, web: s.web !== null });
     // 網頁管理登出：同時刪除登入 Cookie
@@ -880,7 +933,7 @@ export class Api {
     if (role !== 'driver') binding = null;
     // 最後一位管理員的檢查在同一句 SQL（兩位管理員同時互相降級時不會一個都不剩）
     if (!(await this.repo.updateDevice(id, role, binding, nowMs()))) {
-      throw new ApiError(409, 'last_admin', '最後一位可以使用的管理員不能降級');
+      return this.refuseLastAdmin(s, id, 'update', '最後一位可以使用的管理員不能降級');
     }
     const before = bindingOf(d);
     if (role !== d.role || JSON.stringify(binding) !== JSON.stringify(before)) {
@@ -897,7 +950,7 @@ export class Api {
     const d = await this.repo.deviceById(id);
     if (!d) throw new ApiError(404, 'not_found', '找不到這台裝置');
     if (d.revoked_at === null) {
-      if (!(await this.repo.revokeDevice(id, nowMs()))) throw new ApiError(409, 'last_admin', '最後一位可以使用的管理員不能解除配對');
+      if (!(await this.repo.revokeDevice(id, nowMs()))) return this.refuseLastAdmin(s, id, 'revoke', '最後一位可以使用的管理員不能解除配對');
       await this.auditOp(s, 'device', id, 'revoke', { name: d.name, role: d.role, platform: d.platform });
     }
     return noContent();
@@ -1005,18 +1058,9 @@ export class Api {
     const limit = intParam(url, 'limit', 100, 1, 500);
     const beforeRaw = url.searchParams.get('before');
     const before = beforeRaw === null || beforeRaw === '' ? null : intParam(url, 'before', 0, 0, Number.MAX_SAFE_INTEGER);
-    const rows = await this.repo.listAudit(before, limit);
+    const rows = await this.repo.listAudit(auditFilter(url), before, limit);
     return {
-      entries: rows.map((r) => ({
-        id: Number(r.id),
-        at: Number(r.at),
-        deviceId: r.device_id,
-        deviceName: r.device_name,
-        entity: r.entity,
-        entityId: r.entity_id,
-        operation: r.operation,
-        summary: r.summary,
-      })),
+      entries: rows.map(auditJson),
       next: rows.length === limit ? Number(rows[rows.length - 1].id) : null,
     };
   }
