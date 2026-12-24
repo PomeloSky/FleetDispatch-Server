@@ -137,9 +137,30 @@
   function table(headers, rows, emptyText) {
     if (rows.length === 0) return h('div', { class: 'tablewrap' }, h('p', { class: 'empty', text: emptyText }));
     return h('div', { class: 'tablewrap' },
-      h('table', null,
+      labelCells(h('table', null,
         h('thead', null, h('tr', null, headers.map((t) => h('th', { scope: 'col', text: t })))),
-        h('tbody', null, rows)));
+        h('tbody', null, rows))));
+  }
+
+  /**
+   * 手機寬度時表格改成一筆一張卡片（admin.html 的 table.cards）：每一格記下欄位名稱，由樣式顯示在值的前面。
+   * 改變 display 之後有些瀏覽器不再把它當成表格，所以明確標示角色。
+   */
+  function labelCells(el) {
+    el.classList.add('cards');
+    el.setAttribute('role', 'table');
+    const heads = [...el.querySelectorAll('thead th')];
+    const labels = heads.map((th) => th.textContent.replace(/[▲▼]/g, '').trim());
+    heads.forEach((th) => th.setAttribute('role', 'columnheader'));
+    for (const g of el.querySelectorAll('thead, tbody')) g.setAttribute('role', 'rowgroup');
+    for (const tr of el.querySelectorAll('tr')) tr.setAttribute('role', 'row');
+    for (const tr of el.querySelectorAll('tbody tr')) {
+      [...tr.children].forEach((td, i) => {
+        td.setAttribute('role', 'cell');
+        if (labels[i] && !td.hasAttribute('colspan')) td.dataset.label = labels[i];
+      });
+    }
+    return el;
   }
 
   function card(title, lede, ...children) {
@@ -758,7 +779,8 @@
     stopTimers();
     const nav = h('nav', { class: 'side', 'aria-label': '管理功能' },
       NAV.map(([id, label]) => h('a', { href: '#' + id, id: 'nav-' + id }, label, id === 'requests' ? h('span', { class: 'badge', id: 'pending-badge', hidden: true }) : null)));
-    clear(app).append(h('div', { class: 'shell' },
+    const skip = h('a', { class: 'skip btn', href: '#panel', text: '跳到內容', onclick: (ev) => { ev.preventDefault(); document.getElementById('panel').focus(); } });
+    clear(app).append(h('div', { class: 'shell' }, skip,
       h('header', { class: 'top' },
         brand(`網頁管理・${VARIANT[state.info.variant] || state.info.variant}`),
         h('div', { class: 'who' },
@@ -809,8 +831,12 @@
     for (const [id] of NAV) {
       const a = document.getElementById('nav-' + id);
       if (!a) continue;
-      if (id === navId) a.setAttribute('aria-current', 'page');
-      else a.removeAttribute('aria-current');
+      if (id === navId) {
+        a.setAttribute('aria-current', 'page');
+        // 窄螢幕的導覽可以橫向捲動：把目前的項目移到中間
+        const n = a.parentElement;
+        n.scrollLeft += a.getBoundingClientRect().left - n.getBoundingClientRect().left - (n.clientWidth - a.offsetWidth) / 2;
+      } else a.removeAttribute('aria-current');
     }
     const panel = document.getElementById('panel');
     if (!panel) return;
@@ -938,9 +964,7 @@
 
   function linesTable(lines, headers, row) {
     if (!Array.isArray(lines) || lines.length === 0) return '—';
-    return h('div', { class: 'tablewrap' }, h('table', null,
-      h('thead', null, h('tr', null, headers.map((t) => h('th', { scope: 'col', text: t })))),
-      h('tbody', null, lines.filter((l) => l && typeof l === 'object').map((l) => h('tr', null, row(l).map((c) => h('td', { text: c })))))));
+    return table(headers, lines.filter((l) => l && typeof l === 'object').map((l) => h('tr', null, row(l).map((c) => h('td', { text: c })))), '—');
   }
 
   function recordLink(entity, id, label) {
@@ -1184,7 +1208,7 @@
         h('button', { class: 'btn ghost small', type: 'button', text: '下一頁', disabled: offset + res.records.length >= res.total, onclick: () => go({ offset: offset + PAGE_SIZE }) })));
     const tableNode = res.records.length === 0
       ? h('div', { class: 'tablewrap' }, h('p', { class: 'empty', text: hasFilters(query) ? '沒有符合條件的資料，試試清除篩選。' : `還沒有${ENTITY[entity]}。` }))
-      : h('div', { class: 'tablewrap' }, h('table', null, h('thead', null, head), h('tbody', null, rows)));
+      : h('div', { class: 'tablewrap' }, labelCells(h('table', null, h('thead', null, head), h('tbody', null, rows))));
 
     // 手機上篩選欄位很多：收在「篩選」裡，有條件時預設展開
     const filterBox = h('details', { class: 'filterbox', open: hasFilters(query) || window.matchMedia('(min-width: 641px)').matches },
@@ -1320,7 +1344,7 @@
     if (listRoute && q.toString()) more.push(h('a', { href: hashFor(listRoute, q), class: 'small', text: '在清單中查看全部' }));
     const note = (RELATED_NOTE[entity] || {})[key];
     return card(`${title}（${rel.total}）`, note || null,
-      rel.records.length ? h('div', { class: 'tablewrap' }, h('table', null, h('thead', null, h('tr', null, cols.map((c) => h('th', { scope: 'col', class: c.cls && c.cls.includes('opt') ? 'opt' : null, text: c.label })))), h('tbody', null, rows)))
+      rel.records.length ? h('div', { class: 'tablewrap' }, labelCells(h('table', null, h('thead', null, h('tr', null, cols.map((c) => h('th', { scope: 'col', class: c.cls && c.cls.includes('opt') ? 'opt' : null, text: c.label })))), h('tbody', null, rows))))
         : h('p', { class: 'muted', text: `沒有相關的${title}。` }),
       more.length ? h('div', { class: 'row end' }, more) : null);
   }
@@ -2430,6 +2454,7 @@
     const download = h('button', { class: 'btn ghost small', type: 'button', text: '匯出 CSV',
       onclick: (ev) => downloadCsv(`admin/audit/export?${new URLSearchParams([...filters, ['tz', tz]])}`, ev.currentTarget) });
     const tbody = h('tbody');
+    const list = h('table', null, h('thead', null, h('tr', null, ['時間', '裝置', '動作', '資料', '摘要'].map((t) => h('th', { scope: 'col', text: t })))), tbody);
     const more = h('button', { class: 'btn ghost small', type: 'button', text: '載入更多' });
     let next = null;
     const append = async () => {
@@ -2445,6 +2470,7 @@
       next = r.next;
       more.hidden = !next;
       if (!tbody.firstChild) tbody.append(h('tr', null, h('td', { class: 'empty', colspan: '5', text: active ? '沒有符合條件的稽核紀錄。' : '還沒有任何稽核紀錄。' })));
+      labelCells(list);
     };
     more.addEventListener('click', async () => {
       more.disabled = true;
@@ -2458,8 +2484,7 @@
     await append();
     clear(panel).append(card('稽核紀錄', '誰在什麼時候新增、修改或刪除了哪一筆資料，以及配對、登入、角色、配對碼、主機名稱、查看個資等管理操作（最新的在最上面），包含失敗的登入與配對。稽核紀錄不含駕駛人的個資、權杖與配對碼；匯出的檔案另外省略行程內容。',
       subtabs('audit'), form, h('div', { class: 'row end' }, download),
-      h('div', { class: 'tablewrap' }, h('table', null,
-        h('thead', null, h('tr', null, ['時間', '裝置', '動作', '資料', '摘要'].map((t) => h('th', { scope: 'col', text: t })))), tbody)),
+      h('div', { class: 'tablewrap' }, list),
       h('div', { class: 'row' }, more)));
   }
 
