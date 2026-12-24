@@ -257,7 +257,7 @@ final class Rules
     }
 
     /** 遮蔽後保留的駕駛人欄位；其他欄位（包括以後新增、主機還不認得的）一律不給。 */
-    private const PUBLIC_DRIVER_FIELDS = ['entityUUID', 'name', 'lastModifiedAt'];
+    private const PUBLIC_DRIVER_FIELDS = ['entityUUID', 'name', 'lastModifiedAt', 'isArchived', 'archivedAt'];
 
     /** 駕駛人的個資遮蔽：只留 PUBLIC_DRIVER_FIELDS；證號、電話、備註改為空字串（App 需要這三個欄位存在）。 */
     public static function redactDriver(\stdClass $payload): \stdClass

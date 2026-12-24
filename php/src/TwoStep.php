@@ -19,6 +19,7 @@ final class TwoStep
     private const MAX_FAILURES = 5;
     private const MAX_AUTHENTICATORS = 10;
     private const RECOVERY_CODES = 10;
+    private const REQUIRED = '這台主機已啟用兩步驟驗證，請輸入驗證器 App 的 6 位數驗證碼或恢復碼';
     /** 驗證碼的嘗試次數在 fd_attempts 的鍵（不是 IP，不會與來源混淆）。 */
     private const KEY = 'totp';
 
@@ -66,7 +67,7 @@ final class TwoStep
         $totp = Util::str($body->totp ?? null);
         $recovery = Util::str($body->recoveryCode ?? null);
         if (($totp === null || $totp === '') && ($recovery === null || $recovery === '')) {
-            throw new ApiError(403, 'totp_required', '這台主機已啟用兩步驟驗證，請輸入驗證器 App 的 6 位數驗證碼或恢復碼');
+            throw new ApiError(403, 'totp_required', self::REQUIRED);
         }
         $useRecovery = $recovery !== null && $recovery !== '';
         $factor = $useRecovery ? $this->checkRecoveryCode($recovery, $now) : $this->checkTotp((string) $totp, $now);
@@ -179,10 +180,16 @@ final class TwoStep
         if (count($this->repo->listTotp()) >= self::MAX_AUTHENTICATORS) {
             throw new ApiError(409, 'too_many_authenticators', '最多 ' . self::MAX_AUTHENTICATORS . ' 個驗證器');
         }
-        $this->stepUp($s, $body, $now);
+        $factor = $this->stepUp($s, $body, $now);
         $id = Crypto::uuid4();
         $secret = Totp::newSecret();
-        $this->db->transaction(fn () => $this->repo->createTotp($id, $label, $secret, $s->deviceId, $now, self::PENDING_MS));
+        $this->db->transaction(function () use ($id, $label, $secret, $s, $now, $factor): void {
+            // 取得寫入鎖之後再看一次：這個請求進行中可能剛好啟用
+            if ($factor === null && $this->enforced()) {
+                throw new ApiError(403, 'totp_required', self::REQUIRED);
+            }
+            $this->repo->createTotp($id, $label, $secret, $s->deviceId, $now, self::PENDING_MS);
+        });
         return [
             'id' => $id, 'label' => $label, 'secret' => $secret, 'uri' => Totp::uri($secret, $label, $this->repo->meta()['name']),
             'expiresAt' => $now + self::PENDING_MS,
@@ -213,6 +220,10 @@ final class TwoStep
             }
             $this->repo->setMfaAt($s->deviceId, $now);
             $first = count($this->repo->listTotp()) === 1;
+            if ($first) {
+                // 啟用兩步驟驗證：其他還沒完成的登記一併作廢
+                $this->repo->deletePendingTotp();
+            }
             $this->log($s, $row['id'], $first ? 'enable' : 'create', ['label' => $row['label']]);
             return $first || $this->repo->recoveryCodesLeft() === 0 ? $this->newRecoveryCodes($now) : null;
         });

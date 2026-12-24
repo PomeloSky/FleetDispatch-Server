@@ -44,7 +44,7 @@ export async function authorizationSuite(t, h) {
   const payloads = {
     trip: (id, who) => ({ entityUUID: id, driver: who.driverName, driverEntityUUID: who.driverUuid, vehiclePlateNumber: 'AUTH-1', mission: '授權', isCompleted: false }),
     vehicle: (id) => ({ entityUUID: id, plateNumber: 'AUTH-1' }),
-    driver: (id, who) => ({ entityUUID: id, name: who.driverName, licenseNumber: 'LIC-授權', phoneNumber: '0900-授權', notes: '授權備註', licenseExpiryDate: 900000000, futureSecret: '以後新增的個資' }),
+    driver: (id, who) => ({ entityUUID: id, name: who.driverName, licenseNumber: 'LIC-授權', phoneNumber: '0900-授權', notes: '授權備註', licenseExpiryDate: 900000000, isArchived: true, archivedAt: 900000001, futureSecret: '以後新增的個資' }),
     maintenance: (id) => ({ entityUUID: id, vehiclePlateNumber: 'AUTH-1' }),
     maintenanceItem: (id) => ({ entityUUID: id, vehiclePlateNumber: 'AUTH-1', name: '機油' }),
     preset: (id) => ({ entityUUID: id, name: '預設' }),
@@ -205,7 +205,7 @@ export async function authorizationSuite(t, h) {
       assert.ok(b.snapshot.includes(secret) && b.changes.includes(secret), `本人看得到 ${secret}`);
     }
     const redacted = JSON.parse(v.snapshot).snapshot.drivers.find((d) => d.entityUUID === ids.driver);
-    assert.deepEqual(redacted, { entityUUID: ids.driver, name: other.driverName, lastModifiedAt: at, licenseNumber: '', phoneNumber: '', notes: '' });
+    assert.deepEqual(redacted, { entityUUID: ids.driver, name: other.driverName, lastModifiedAt: at, isArchived: true, archivedAt: 900000001, licenseNumber: '', phoneNumber: '', notes: '' });
     // 綁定改變立即生效
     assert.equal((await asAdmin('PATCH', `admin/devices/${driverB.deviceId}`, { driverBinding: mine })).status, 200);
     assert.deepEqual((await visible(driverB.token)).seen.trip, none);

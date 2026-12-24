@@ -72,6 +72,30 @@ const code = (r) => [r.status, r.json?.error?.code];
 for (const [variant, start] of Object.entries(VARIANTS)) {
   const skip = !only.includes(variant) ? `FD_LOCAL_VARIANTS=${only.join(',')}` : variant === 'php' && !hasPhp ? '沒有 php 或 pdo_sqlite' : false;
 
+  test(`兩步驟驗證：同時啟用時只有一個登記生效，沒有第二步的登記不會留下來（${variant}）`, { skip }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fd-totp-first-'));
+    try {
+      await withServer((port) => start(dir, port, false), async (call) => {
+        const pair = async (code, deviceName) => (await call('POST', 'pair', null, { code, deviceId: uuid(), deviceName, platform: 'ios' })).json.token;
+        const admins = [await pair(SETUP, '甲')];
+        for (const name of ['乙', '丙', '丁']) admins.push(await pair((await call('POST', 'admin/pairing-codes', admins[0], { role: 'admin' })).json.code, name));
+        for (let round = 0; round < 5; round++) {
+          sql(dir, 'DELETE FROM fd_totp');
+          sql(dir, 'DELETE FROM fd_recovery_codes');
+          const enrolled = await Promise.all(admins.slice(0, 3).map((t) => call('POST', 'admin/totp/authenticators', t, { label: '同時' })));
+          const confirm = (i) => call('POST', `admin/totp/authenticators/${enrolled[i].json.id}/confirm`, admins[i], { totp: totpAt(enrolled[i].json.secret, Date.now()) });
+          const [late, ...confirmed] = await Promise.all([call('POST', 'admin/totp/authenticators', admins[3], { label: '太晚' }), confirm(0), confirm(1), confirm(2)]);
+          assert.deepEqual(confirmed.map((r) => r.status).sort(), [200, 404, 404], JSON.stringify(confirmed.map(code)));
+          assert.equal(confirmed.find((r) => r.status === 200).json.recoveryCodes.length, 10);
+          assert.ok(late.status === 200 || code(late)[1] === 'totp_required', JSON.stringify(late.json));
+          assert.equal(sql(dir, 'SELECT * FROM fd_totp').length, 1, '只剩生效的那一個');
+        }
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test(`兩步驟驗證：登記逾時、再驗證到期、秘密的保存方式、部署設定的救援（${variant}）`, { skip }, async () => {
     const dir = mkdtempSync(join(tmpdir(), 'fd-totp-'));
     try {

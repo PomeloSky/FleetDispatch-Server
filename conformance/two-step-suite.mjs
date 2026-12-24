@@ -87,6 +87,7 @@ export async function twoStepSuite(t, h) {
     expectError(await asAdmin('POST', `admin/totp/authenticators/${e.id}/confirm`, {}), 403, 'totp_invalid');
     expectError(await asAdmin('POST', 'admin/totp/authenticators/nope/confirm', { totp: '000000' }), 404, 'not_found');
 
+    const waiting = ok(await api('POST', 'admin/totp/authenticators', { token: other.token, body: { label: '同時登記的' } }));
     secret = e.secret;
     next = codeSource(secret);
     const code = await next();
@@ -98,6 +99,10 @@ export async function twoStepSuite(t, h) {
     for (const c of done.recoveryCodes) assert.match(c, /^[2-9A-HJKMNP-Z]{5}-[2-9A-HJKMNP-Z]{5}$/);
     assert.equal(done.recoveryCodesLeft, 10);
     assert.ok(done.verifiedUntil > Date.now());
+    // 啟用之後，之前沒有完成的登記作廢：重新登記需要第二步
+    expectError(await api('POST', `admin/totp/authenticators/${waiting.id}/confirm`, { token: other.token, body: { totp: totpAt(waiting.secret, Date.now()) } }), 404, 'not_found');
+    expectError(await api('POST', 'admin/totp/authenticators', { token: other.token, body: { label: '再登記' } }), 403, 'totp_required');
+    assert.equal(ok(await asAdmin('GET', 'admin/totp')).authenticators.length, 1);
     recovery = done.recoveryCodes;
     expectError(await asAdmin('POST', `admin/totp/authenticators/${e.id}/confirm`, { totp: code }), 404, 'not_found');
     // 密鑰與恢復碼不能再取得

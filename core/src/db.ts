@@ -685,20 +685,33 @@ export class Repo {
     return this.db.all<TotpRow>(`SELECT * FROM fd_totp WHERE confirmed_at IS NOT NULL ORDER BY confirmed_at, id`);
   }
 
-  /** 登記一個還沒生效的驗證器；同一台裝置之前沒完成的、以及已經逾時的一併刪除。 */
-  async createTotp(row: { id: string; label: string; secret: string; createdBy: string }, now: number, pendingMs: number): Promise<void> {
-    await this.db.batch([
+  /** 登記一個還沒生效的驗證器；同一台裝置之前沒完成的、以及已經逾時的一併刪除。`whenDisabled`：還沒有啟用兩步驟驗證時才登記，否則回傳 false。 */
+  async createTotp(row: { id: string; label: string; secret: string; createdBy: string }, now: number, pendingMs: number, whenDisabled: boolean): Promise<boolean> {
+    const [, r] = await this.db.batch([
       { sql: `DELETE FROM fd_totp WHERE confirmed_at IS NULL AND (created_by = ? OR created_at < ?)`, params: [row.createdBy, now - pendingMs] },
-      { sql: `INSERT INTO fd_totp (id, label, secret, created_by, created_at) VALUES (?, ?, ?, ?, ?)`, params: [row.id, row.label, row.secret, row.createdBy, now] },
+      {
+        sql: `INSERT INTO fd_totp (id, label, secret, created_by, created_at) SELECT ?, ?, ?, ?, ?`
+          + (whenDisabled ? ` WHERE NOT EXISTS (SELECT 1 FROM fd_totp WHERE confirmed_at IS NOT NULL)` : ''),
+        params: [row.id, row.label, row.secret, row.createdBy, now],
+      },
     ]);
+    return r.changes > 0;
   }
 
   async pendingTotp(id: string, createdBy: string, since: number): Promise<TotpRow | null> {
     return this.db.first<TotpRow>(`SELECT * FROM fd_totp WHERE id = ? AND created_by = ? AND confirmed_at IS NULL AND created_at > ?`, [id, createdBy, since]);
   }
 
+  /** 讓登記生效；是主機的第一個驗證器時（啟用兩步驟驗證），其他還沒完成的登記一併作廢。已經作廢或完成時回傳 false。 */
   async confirmTotp(id: string, step: number, now: number): Promise<boolean> {
-    return (await this.db.run(`UPDATE fd_totp SET confirmed_at = ?, last_step = ?, last_used_at = ? WHERE id = ? AND confirmed_at IS NULL`, [now, step, now, id])).changes > 0;
+    const [r] = await this.db.batch([
+      { sql: `UPDATE fd_totp SET confirmed_at = ?, last_step = ?, last_used_at = ? WHERE id = ? AND confirmed_at IS NULL`, params: [now, step, now, id] },
+      {
+        sql: `DELETE FROM fd_totp WHERE confirmed_at IS NULL AND EXISTS (SELECT 1 FROM fd_totp WHERE id = ? AND confirmed_at IS NOT NULL)
+          AND (SELECT COUNT(*) FROM fd_totp WHERE confirmed_at IS NOT NULL) = 1`, params: [id],
+      },
+    ]);
+    return r.changes > 0;
   }
 
   /** 用掉一個時間區間的驗證碼：同一組（或更早的）不能再用。 */
