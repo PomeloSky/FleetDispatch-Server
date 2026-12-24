@@ -48,6 +48,13 @@ class D1Db implements SqlDb {
     const results = await this.d1.batch(statements.map((s) => this.prepare(s.sql, s.params ?? [])));
     return results.map((r) => ({ changes: Number(r.meta?.changes ?? 0) }));
   }
+
+  /** D1 不提供 SQLite 的版本；大小在每次查詢的 meta 裡。 */
+  async describe(): Promise<{ database: string; bytes: number | null }> {
+    const r = await this.d1.prepare('SELECT 1').all();
+    const size = r.meta?.size_after;
+    return { database: 'Cloudflare D1', bytes: typeof size === 'number' ? size : null };
+  }
 }
 
 /** 同一個 isolate 共用同一個轉接器（資料表只在第一次請求時建立）。 */
@@ -67,6 +74,7 @@ export default {
     if (retention.error) console.error('[fleetdispatch-server]', retention.error);
     const config: ServerConfig = {
       variant: 'cloudflare',
+      runtime: 'Cloudflare Workers',
       setupToken: token.length >= 16 ? token : null,
       defaultName: env.FD_SERVER_NAME?.trim() || 'FleetDispatch Server',
       adminPath: admin.path,

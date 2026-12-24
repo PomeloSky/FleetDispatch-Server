@@ -114,6 +114,12 @@ FleetDispatch App（8.0 起）可以改連使用者自行架設的主機。這�
 建立資料的擁有權（`created_by`：未綁定駕駛人的駕駛能修改的車趟與巡檢、駕駛看得到與能修改的用車申請）以這個身分為準。
 所以重新配對的裝置**不會繼承**之前配對時建立的資料的擁有權；這些資料仍由管理員處理。
 
+### 3.6 用戶端版本（1.3.0，選填）
+
+App 可以在每個請求帶 `X-FleetDispatch-Client: app/<版本>[+<build>][; <系統>/<系統版本>]`，例如 `app/8.2.0+21; ios/19.1`：版本是 2–4 段數字，
+系統是小寫英文字母（`ios`、`ipados`、`android`、`macos`、`windows`），整個標頭最多 100 個字元。主機只用來在「裝置」與「主機健康」顯示，**不影響授權與同步**：
+沒有這個標頭或格式不對時請求照常處理，版本記為未知（舊版 App 都是未知，主機不從其他標頭猜測）。不要在標頭放姓名、車牌或裝置識別碼。
+
 ## 4. 寫入：事件
 
 `POST /api/v1/events`（需要權杖）
@@ -283,10 +289,15 @@ FleetDispatch App（8.0 起）可以改連使用者自行架設的主機。這�
 | `GET …/{id}/impact`、`POST …/{id}/delete` | 刪除的影響預覽與刪除（§7.6，1.2.0） |
 | `POST /admin/requests/{id}/approve`、`…/reject` | 用車申請的核准、退回（§7.7，1.2.0） |
 | `GET /admin/reports/summary`、`GET /admin/reports/export` | 報表的期間摘要與 CSV 匯出（§7.8，1.2.0） |
+| `GET /admin/health` | 主機健康（§7.9，1.3.0） |
 
 `Device`：`{ "deviceId", "name", "platform", "role", "driverBinding", "pairedAt", "lastSeenAt", "tokenExpiresAt", "revokedAt", "webSession", "sessionUntil" }`
 （時間為毫秒，沒有時 `null`）。`webSession`（1.2.0）：網頁管理以 Cookie 登入時是 `session`（不記住）或 `remember`（記住這個瀏覽器），
 App 與 1.1 的網頁權杖是 `null`；`sessionUntil`：網頁登入的期限。
+
+1.3.0 起另有裝置活動（舊的用戶端可以忽略）：`client`（`{ "version": "8.2.0+21", "os": "ios 19.1" }`；沒有回報時 `null`）、
+`lastSyncAt`（最近一次 `/snapshot` 或 `/changes`，最多每 5 分鐘更新一次）、`lastWriteAt`（最近一次有事件被套用），以及 `compatibility`：
+`current`（8.1 以上）、`limited`（8.0：可用，不使用版本與衝突）、`unsupported`（比 8.0 舊）、`unknown`（沒有回報）、`web`（網頁管理）。
 
 限制：沒有其他**可以使用的管理員**（§3.1）時，管理員不能被降級或解除配對（`409 last_admin`）。1.2.0 起這個檢查與更新是同一個不可分割的操作：
 兩位管理員同時互相降級或解除配對時，至少留下一位。
@@ -425,6 +436,29 @@ App 的資料格式中，巡檢、工單與車趟之間沒有直接的關聯欄�
 只有管理員。期間摘要（里程、費用、稼動率；依車輛、駕駛人、成本中心、日期）與 CSV 匯出（車趟、保養、工單、巡檢），
 計算規則、參數、回應與 CSV 格式見 [`reports.md`](reports.md)。規則與 App 的報表相同，三種實作以同一組固定向量測試。
 
+### 7.9 主機健康 `GET /admin/health`（1.3.0）
+
+只有管理員，只讀取（不寫入資料、稽核與歷史）。回應不含車牌、姓名、裝置名稱與權杖。
+
+```json
+{
+  "time": 1793616000000,
+  "server": { "serverVersion": "1.3.0", "variant": "docker", "runtime": "Node.js 24.24.0", "database": "SQLite 3.54.1",
+              "schemaVersion": 4, "expectedSchemaVersion": 4, "createdAt": 1793000000000, "historyRetentionDays": 0 },
+  "data": { "records": [ { "entity": "trip", "live": 120, "deleted": 3 } ], "history": 812, "audit": 640, "processedEvents": 88,
+            "locations": 1, "databaseBytes": 1048576, "cursor": 1234 },
+  "sync": { "lastWriteAt": 1793615000000, "lastSyncAt": 1793615900000, "failedLogins24h": 0,
+            "last24h": { "applied": 40, "rejected": 0, "conflict": 1, "ignored": 2 } },
+  "devices": { "active": 6, "admins": 2, "stale": 0, "web": 1, "current": 4, "limited": 0, "unsupported": 0, "unknown": 1 },
+  "issues": [ { "code": "conflicts", "severity": "info", "count": 1 } ]
+}
+```
+
+- `databaseBytes`：無法取得時 `null`。`last24h` 是 App 事件的處理結果。`devices` 只算有效的裝置，後五項相加等於 `active`；`stale` 是超過 14 天沒有連線。
+- `issues` 只列有的項目，`severity` 是 `error`、`warning`、`info`：`schema-mismatch`、`corrupt-records`（內容不是合法 JSON 的有效資料）；
+  `no-app-admin`（只有網頁是管理員）、`admin-expiring`（所有管理員的登入都在 3 天內到期）、`unsupported-clients`、`failed-logins`（24 小時內 10 次以上）；
+  `conflicts`、`rejected-events`、`orphan-records`（車牌找不到車輛的紀錄）、`stale-devices`。用戶端遇到不認得的 `code` 時照 `severity` 顯示。
+
 ## 8. 即時位置
 
 - `POST /api/v1/locations`（admin、driver）：`{ "tripUUID", "latitude", "longitude", "timestamp"（Apple 秒）, "speed"?, "course"? }` → `204`。
@@ -442,12 +476,12 @@ App 的資料格式中，巡檢、工單與車趟之間沒有直接的關聯欄�
   "product": "FleetDispatch Server", "apiVersion": 1, "serverVersion": "1.0.0", "variant": "docker",
   "serverId": "UUID", "name": "優良運輸", "time": 1793616000000,
   "setupRequired": false, "setupConfigured": true,
-  "features": ["liveLocations", "audit", "idempotency", "revision", "history", "webSession"], "schemaVersion": 3,
+  "features": ["liveLocations", "audit", "idempotency", "revision", "history", "webSession", "clientInfo", "health"], "schemaVersion": 4,
   "limits": { "maxEventsPerRequest": 500, "maxBodyBytes": 5242880 }
 }
 ```
 
-- `features`（1.2.0 新增 `idempotency`、`revision`、`history`、`webSession`）：用戶端只在主機宣告時使用對應的能力。`schemaVersion`：資料表版本（1.2.0 是 3）。
+- `features`（1.2.0 新增 `idempotency`、`revision`、`history`、`webSession`；1.3.0 新增 `clientInfo`、`health`）：用戶端只在主機宣告時使用對應的能力。`schemaVersion`：資料表版本（1.2.0 是 3、1.3.0 是 4）。
 
 - `variant`：`cloudflare`、`php`、`docker`。
 - `setupRequired`：沒有可以使用的管理員（§3.1；下一次配對要用設定碼）。`setupConfigured`：部署時有設定設定碼。
@@ -599,12 +633,13 @@ App 的資料格式中，巡檢、工單與車趟之間沒有直接的關聯欄�
   錯誤時 `403 invalid_install_key`，並計入嘗試次數限制）。程式資料夾不能寫入時不提供安裝（`409 not_writable`）。
   安裝完成後刪除金鑰檔，這些路徑照一般 API 回 `404`。測試：`conformance/php-install.test.mjs`。
 
-## 14. 版本與相容性（1.2.0）
+## 14. 版本與相容性
 
 | 主機 | App 8.0（build 19） | App 8.1 |
 | --- | --- | --- |
 | 1.0.x、1.1.x | 支援 | 支援：`/info` 沒有宣告 `revision`，不帶 `expectedRevision`，照最後寫入者勝（與 8.0 相同） |
 | 1.2.0 | 支援：不帶 `expectedRevision`、不讀 `revision`／`revisions`／`duplicate`，行為與 1.1 相同；刪除有進行中車趟的車輛會被拒絕（App 本身也不允許） | 支援：讀 `/info` 的 `features`；記下 `revisions`／`revision`，修改與刪除帶 `expectedRevision`（建立不帶），處理 `conflict`（見下方） |
+| 1.3.0 | 支援，與 1.2.0 相同 | 支援，與 1.2.0 相同；兩者都不回報版本，裝置清單顯示「未知版本」 |
 
 App 8.1 使用 1.2.0 能力的方式（用戶端的參考實作；其他用戶端可以照做，也可以不用）：
 - **能力**：連線時與每 6 小時讀一次 `GET /info` 的 `features`，只在宣告 `revision` 時帶 `expectedRevision`；主機從 1.1 升級到 1.2.0 後，下一次同步補做一次全量取得 `revisions`。

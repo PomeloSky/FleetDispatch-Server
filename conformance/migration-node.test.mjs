@@ -75,7 +75,7 @@ const stop = (child) => new Promise((resolve) => {
   child.kill('SIGTERM');
 });
 
-test('1.1.0 的資料庫升級到 1.2.0：先備份、資料不變、版本從 1 開始；再次啟動不重複', async () => {
+test('1.1.0 的資料庫升級到目前版本：先備份、資料不變、版本從 1 開始；再次啟動不重複', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'fd-migration-'));
   try {
     const token = 'migration-test-admin-token-0123456789';
@@ -120,10 +120,10 @@ test('1.1.0 的資料庫升級到 1.2.0：先備份、資料不變、版本從 1
 
     let srv = startServer(dir, port);
     const info = await waitReady(base);
-    assert.equal(info.schemaVersion, 3);
+    assert.equal(info.schemaVersion, 4);
     assert.equal(info.name, '舊主機');
     assert.match(srv.log(), /升級前的備份/);
-    const backups = readdirSync(dir).filter((f) => f.startsWith('fleetdispatch.sqlite.before-v3-') && f.endsWith('.bak'));
+    const backups = readdirSync(dir).filter((f) => f.startsWith('fleetdispatch.sqlite.before-v4-') && f.endsWith('.bak'));
     assert.equal(backups.length, 1, '升級前自動備份');
     const copy = new DatabaseSync(join(dir, backups[0]), { readOnly: true });
     assert.equal(copy.prepare(`SELECT v FROM fd_meta WHERE k = 'schema'`).get().v, '1', '備份是升級前的內容');
@@ -159,7 +159,7 @@ test('1.1.0 的資料庫升級到 1.2.0：先備份、資料不變、版本從 1
 
     // 再次啟動：不重複遷移、不重複備份
     srv = startServer(dir, port);
-    assert.equal((await waitReady(base)).schemaVersion, 3);
+    assert.equal((await waitReady(base)).schemaVersion, 4);
     assert.doesNotMatch(srv.log(), /升級前的備份/);
     assert.equal(readdirSync(dir).filter((f) => f.endsWith('.bak')).length, 1);
     const again = await (await fetch(`${base}/api/v1/snapshot`, { headers: auth })).json();

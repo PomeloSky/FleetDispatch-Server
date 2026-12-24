@@ -1,6 +1,7 @@
 // 儲存層：Cloudflare D1 與 Node 內建 SQLite 共用同一套 SQL（SQLite 方言），經由 SqlDb 介面存取。
 // 寫入資料一律「序號 +1」與「條件式寫入」放在同一個 batch（交易）中，最後寫入者勝由 SQL 保證，不怕並行請求交錯。
 
+import type { ClientInfo } from './client-info.ts';
 import type { DriverBinding, Entity, Role, ScopeFields, StoredRecord, WriteSource } from './types.ts';
 import { ENTITIES } from './types.ts';
 import { LEGACY_WEB_TTL_MS } from './web-session.ts';
@@ -16,13 +17,35 @@ export interface SqlDb {
   first<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T | null>;
   run(sql: string, params?: unknown[]): Promise<{ changes: number }>;
   batch(statements: SqlStatement[]): Promise<{ changes: number }[]>;
+  /** 主機健康頁（1.3.0）：資料庫的名稱與版本、大小（位元組；無法取得時 null）。只讀取。 */
+  describe(): Promise<{ database: string; bytes: number | null }>;
 }
 
 /**
  * 資料表版本：1（1.0–1.1）、2（1.2.0：每筆資料的 revision、修改前後歷史、已處理事件）、
- * 3（1.2.0：網頁管理以 Cookie 登入的期限 fd_devices.web_session、session_until）。
+ * 3（1.2.0：網頁管理以 Cookie 登入的期限 fd_devices.web_session、session_until）、
+ * 4（1.3.0：裝置的 App 版本與同步時間、稽核紀錄的結果、兩步驟驗證）。
  */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
+
+/** 1.3.0 新增的資料表與索引（新安裝與從版本 3 遷移共用；都可重複執行）。 */
+export const SCHEMA_V4_TABLES: string[] = [
+  // 兩步驟驗證的驗證器（confirmed_at 是 NULL 時還沒完成設定、不生效；last_step 防止同一組驗證碼用兩次）
+  `CREATE TABLE IF NOT EXISTS fd_totp (
+    id TEXT PRIMARY KEY, label TEXT NOT NULL, secret TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL,
+    confirmed_at INTEGER, last_step INTEGER NOT NULL DEFAULT 0, last_used_at INTEGER)`,
+  // 恢復碼只存雜湊，用過就不能再用
+  `CREATE TABLE IF NOT EXISTS fd_recovery_codes (code_hash TEXT PRIMARY KEY, created_at INTEGER NOT NULL, used_at INTEGER)`,
+  `CREATE INDEX IF NOT EXISTS fd_audit_at ON fd_audit (at)`,
+];
+/** 1.3.0 新增的欄位：[資料表, 欄位, 型別]。 */
+const V4_COLUMNS: [string, string, string][] = [
+  ['fd_devices', 'client_version', 'TEXT'],
+  ['fd_devices', 'client_os', 'TEXT'],
+  ['fd_devices', 'last_sync_at', 'INTEGER'],
+  ['fd_devices', 'last_write_at', 'INTEGER'],
+  ['fd_audit', 'outcome', `TEXT NOT NULL DEFAULT 'ok'`],
+];
 
 /** 1.2.0 新增的資料表（新安裝與從版本 1 遷移共用；都可重複執行）。 */
 export const SCHEMA_V2_TABLES: string[] = [
@@ -57,7 +80,8 @@ export const SCHEMA: string[] = [
     device_id TEXT PRIMARY KEY, name TEXT NOT NULL, platform TEXT NOT NULL DEFAULT '', role TEXT NOT NULL,
     driver_uuid TEXT, driver_name TEXT, token_hash TEXT, token_expires_at INTEGER,
     paired_at INTEGER NOT NULL, last_seen_at INTEGER, revoked_at INTEGER, identity TEXT,
-    web_session TEXT, session_until INTEGER)`,
+    web_session TEXT, session_until INTEGER,
+    client_version TEXT, client_os TEXT, last_sync_at INTEGER, last_write_at INTEGER)`,
   `CREATE UNIQUE INDEX IF NOT EXISTS fd_devices_token ON fd_devices (token_hash)`,
   `CREATE TABLE IF NOT EXISTS fd_pairing_codes (
     id TEXT PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, role TEXT NOT NULL, driver_uuid TEXT, driver_name TEXT,
@@ -65,13 +89,15 @@ export const SCHEMA: string[] = [
     used_at INTEGER, used_by TEXT)`,
   `CREATE TABLE IF NOT EXISTS fd_audit (
     id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, device_id TEXT NOT NULL, device_name TEXT NOT NULL,
-    entity TEXT NOT NULL, entity_id TEXT NOT NULL, operation TEXT NOT NULL, summary TEXT NOT NULL)`,
+    entity TEXT NOT NULL, entity_id TEXT NOT NULL, operation TEXT NOT NULL, summary TEXT NOT NULL,
+    outcome TEXT NOT NULL DEFAULT 'ok')`,
   `CREATE TABLE IF NOT EXISTS fd_locations (
     trip_id TEXT PRIMARY KEY, device_id TEXT NOT NULL, device_name TEXT NOT NULL, plate TEXT,
     latitude REAL NOT NULL, longitude REAL NOT NULL, speed REAL, course REAL, ts REAL NOT NULL, updated_at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS fd_attempts (ip TEXT NOT NULL, at INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS fd_attempts_ip ON fd_attempts (ip, at)`,
   ...SCHEMA_V2_TABLES,
+  ...SCHEMA_V4_TABLES,
 ];
 
 const BUMP_SEQ: SqlStatement = { sql: `UPDATE fd_meta SET v = CAST(CAST(v AS INTEGER) + 1 AS TEXT) WHERE k = 'seq'` };
@@ -99,6 +125,12 @@ export interface DeviceRow {
   web_session: string | null;
   /** 網頁登入的期限（毫秒）。 */
   session_until: number | null;
+  /** 用戶端回報的 App 版本與系統（1.3.0，X-FleetDispatch-Client）；舊版 App 不回報，是 NULL。 */
+  client_version: string | null;
+  client_os: string | null;
+  /** 最近一次讀取（快照、增量）與寫入（事件套用）的時間（1.3.0；升級前的紀錄是 NULL）。 */
+  last_sync_at: number | null;
+  last_write_at: number | null;
 }
 
 export interface CodeRow {
@@ -355,6 +387,19 @@ export class Repo {
       await this.db.batch(steps);
       v = 3;
     }
+    if (v < 4) {
+      const steps: SqlStatement[] = [];
+      for (const table of ['fd_devices', 'fd_audit']) {
+        const columns = new Set((await this.db.all<{ name: string }>(`PRAGMA table_info(${table})`)).map((c) => String(c.name)));
+        for (const [t, column, type] of V4_COLUMNS) {
+          if (t === table && !columns.has(column)) steps.push({ sql: `ALTER TABLE ${t} ADD COLUMN ${column} ${type}` });
+        }
+      }
+      for (const sql of SCHEMA_V4_TABLES) steps.push({ sql });
+      steps.push({ sql: `UPDATE fd_meta SET v = '4' WHERE k = 'schema'` });
+      await this.db.batch(steps);
+      v = 4;
+    }
     return { from, to: v };
   }
 
@@ -398,6 +443,25 @@ export class Repo {
 
   async touchDevice(id: string, now: number, expiresAt: number): Promise<void> {
     await this.db.run(`UPDATE fd_devices SET last_seen_at = ?, token_expires_at = ? WHERE device_id = ?`, [now, expiresAt, id]);
+  }
+
+  /** 裝置活動（1.3.0）：App 版本與系統、最近的同步與寫入時間。只更新有給的欄位。 */
+  async recordActivity(id: string, a: { client?: ClientInfo | null; syncAt?: number; writeAt?: number }): Promise<void> {
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    if (a.client !== undefined) {
+      sets.push('client_version = ?', 'client_os = ?');
+      params.push(a.client?.version ?? null, a.client?.os ?? null);
+    }
+    if (a.syncAt !== undefined) {
+      sets.push('last_sync_at = ?');
+      params.push(a.syncAt);
+    }
+    if (a.writeAt !== undefined) {
+      sets.push('last_write_at = ?');
+      params.push(a.writeAt);
+    }
+    if (sets.length > 0) await this.db.run(`UPDATE fd_devices SET ${sets.join(', ')} WHERE device_id = ?`, [...params, id]);
   }
 
   /**
@@ -914,6 +978,61 @@ export class Repo {
   async changesSince(seq: number, limit: number): Promise<StoredRecord[]> {
     const rows = await this.db.all<RecordRow>(`SELECT ${RECORD_COLUMNS} FROM fd_records WHERE seq > ? ORDER BY seq LIMIT ?`, [seq, limit]);
     return rows.map(toRecord);
+  }
+
+  // ───────── 主機健康（1.3.0；只讀取） ─────────
+
+  /** 每一種資料的有效筆數與墓碑數。 */
+  async recordCounts(): Promise<Map<string, { live: number; deleted: number }>> {
+    const rows = await this.db.all<{ entity: string; deleted: number; n: number }>(`SELECT entity, deleted, COUNT(*) AS n FROM fd_records GROUP BY entity, deleted`);
+    const out = new Map<string, { live: number; deleted: number }>();
+    for (const r of rows) {
+      const c = out.get(r.entity) ?? { live: 0, deleted: 0 };
+      if (Number(r.deleted) === 1) c.deleted = Number(r.n);
+      else c.live = Number(r.n);
+      out.set(r.entity, c);
+    }
+    return out;
+  }
+
+  async count(table: 'fd_record_history' | 'fd_audit' | 'fd_processed_events' | 'fd_locations'): Promise<number> {
+    return Number((await this.db.first<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table}`))?.n ?? 0);
+  }
+
+  /** 最近一次資料寫入的時間（毫秒）；沒有資料時 null。 */
+  async lastRecordWrite(): Promise<number | null> {
+    const r = await this.db.first<{ updated_at: number }>(`SELECT updated_at FROM fd_records ORDER BY seq DESC LIMIT 1`);
+    return r ? Number(r.updated_at) : null;
+  }
+
+  /** 某個時間之後 App 事件的處理結果（applied、rejected、conflict、ignored）各有幾筆。 */
+  async appOutcomesSince(since: number): Promise<Map<string, number>> {
+    const rows = await this.db.all<{ outcome: string; n: number }>(
+      `SELECT outcome, COUNT(*) AS n FROM fd_record_history WHERE at > ? AND source = 'app' GROUP BY outcome`, [since]);
+    return new Map(rows.map((r) => [r.outcome, Number(r.n)]));
+  }
+
+  /** 登入與配對失敗的次數（所有來源；嘗試紀錄只保留 24 小時）。 */
+  async failuresSince(since: number): Promise<number> {
+    return Number((await this.db.first<{ n: number }>(`SELECT COUNT(*) AS n FROM fd_attempts WHERE at > ?`, [since]))?.n ?? 0);
+  }
+
+  /** 內容不是合法 JSON 的有效資料（正常情況是 0）。 */
+  async corruptRecords(): Promise<number> {
+    return Number((await this.db.first<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM fd_records WHERE deleted = 0 AND (payload IS NULL OR json_valid(payload) = 0)`))?.n ?? 0);
+  }
+
+  /** 車牌找不到有效車輛的車趟、保養、工單、巡檢。 */
+  async orphanRecords(entities: Entity[]): Promise<number> {
+    const marks = entities.map(() => '?').join(', ');
+    return Number((await this.db.first<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM fd_records r WHERE r.deleted = 0 AND r.entity IN (${marks}) AND r.vehicle_plate IS NOT NULL AND r.vehicle_plate != ''
+         AND NOT EXISTS (SELECT 1 FROM fd_records v WHERE v.entity = 'vehicle' AND v.deleted = 0 AND v.vehicle_plate = r.vehicle_plate)`, entities))?.n ?? 0);
+  }
+
+  async metaValue(key: string): Promise<string | null> {
+    return (await this.db.first<{ v: string }>(`SELECT v FROM fd_meta WHERE k = ?`, [key]))?.v ?? null;
   }
 
   // ───────── 稽核紀錄 ─────────

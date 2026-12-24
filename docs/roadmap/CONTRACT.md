@@ -13,4 +13,11 @@ App 側是否已使用、是否整合成功，以 App repo 的紀錄為準；沒
 
 ## 1.3 的變動
 
-（各項完成時填入）
+| 項目 | 約定 | 舊 App | 舊主機 |
+| --- | --- | --- | --- |
+| 回報 App 版本 | 每個請求帶 `X-FleetDispatch-Client: app/8.2.0+21; ios/19.1`（[`protocol.md`](../protocol.md) §3.6） | 不帶：顯示「未知版本」 | 1.2 以前忽略這個標頭，可以一律送出 |
+| 裝置活動 | `GET /admin/devices` 多了 `client`、`compatibility`、`lastSyncAt`、`lastWriteAt` | 忽略不認得的欄位 | 沒有這些欄位時顯示未知 |
+| 主機健康 | `GET /admin/health`（§7.9）；`info.features` 含 `health` 時才顯示入口 | 不使用 | `404`，隱藏入口 |
+
+測試夾具（標頭 → 主機記錄的內容）：`app/8.2.0+21; ios/19.1` → `8.2.0+21`、`ios 19.1`、`current`；`app/8.0.0+19; android/16` → `limited`；
+`app/7.4+12` → `unsupported`；沒有標頭、`app/8`、`FleetDispatch 8.2` → `null`、`unknown`。

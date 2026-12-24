@@ -3,9 +3,12 @@
 
 import { auditSummary, changedFields, historyJson } from './admin.ts';
 import { AdminApi } from './admin-api.ts';
+import { CLIENT_HEADER, compatibility, parseClient } from './client-info.ts';
+import type { ClientInfo } from './client-info.ts';
 import { constantTimeEqual, newPairingCode, newToken, normalizePairingCode, sha256Hex } from './crypto.ts';
 import type { DeviceRow, SqlDb } from './db.ts';
 import { Repo } from './db.ts';
+import { health } from './host-admin.ts';
 import { authorize, outgoingPayload, parseBinding, scopeFields, validateEvent, visible } from './rules.ts';
 import type { DriverBinding, Entity, EventResult, Role, ServerConfig, Session, StoredRecord, SyncEvent } from './types.ts';
 import { ApiError, ENTITIES, ROLES, SNAPSHOT_KEYS, VEHICLE_CHILDREN } from './types.ts';
@@ -23,6 +26,8 @@ import type { WebSessionKind } from './web-session.ts';
 export const LIMITS = { maxEventsPerRequest: 500, maxBodyBytes: 5 * 1024 * 1024, maxPayloadBytes: 1024 * 1024 };
 const TOKEN_TTL_MS = 90 * 24 * 3600 * 1000;
 const TOUCH_INTERVAL_MS = 3600 * 1000;
+/** 最近同步時間最多每 5 分鐘寫入一次（1.3.0）。 */
+const ACTIVITY_INTERVAL_MS = 5 * 60 * 1000;
 const ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
 const MAX_FAILURES = 10;
 const LOCATION_STALE_MS = 300 * 1000;
@@ -91,6 +96,8 @@ const ROUTES: [string, string[]][] = [
   // 1.2.0：報表（docs/reports.md）
   ['admin/reports/summary', ['GET']],
   ['admin/reports/export', ['GET']],
+  // 1.3.0：主機健康（docs/protocol.md §7.9）
+  ['admin/health', ['GET']],
 ];
 
 function matchRoute(seg: string[]): [string, string[]] | null {
@@ -166,6 +173,11 @@ function bindingOf(row: { driver_uuid: string | null; driver_name: string | null
   return row.driver_uuid ? { driverUuid: row.driver_uuid, driverName: row.driver_name ?? '' } : null;
 }
 
+const activityOf = (d: DeviceRow): { client: ClientInfo | null; lastSyncAt: number | null } => ({
+  client: d.client_version === null ? null : { version: d.client_version, os: d.client_os },
+  lastSyncAt: d.last_sync_at === null ? null : Number(d.last_sync_at),
+});
+
 function deviceJson(d: DeviceRow) {
   return {
     deviceId: d.device_id,
@@ -180,6 +192,11 @@ function deviceJson(d: DeviceRow) {
     // 1.2.0：網頁管理的登入（`session` 不記住、`remember` 記住；App 與 1.1 的網頁權杖是 null）與登入期限
     webSession: webSessionKind(d.web_session),
     sessionUntil: webSessionKind(d.web_session) === null || d.session_until === null ? null : Number(d.session_until),
+    // 1.3.0：裝置活動。App 版本由用戶端回報（X-FleetDispatch-Client）；沒有回報時是 null，compatibility 是 unknown
+    client: d.client_version === null ? null : { version: d.client_version, os: d.client_os },
+    compatibility: compatibility(d.platform, d.client_version),
+    lastSyncAt: d.last_sync_at === null ? null : Number(d.last_sync_at),
+    lastWriteAt: d.last_write_at === null ? null : Number(d.last_write_at),
   };
 }
 
@@ -249,6 +266,7 @@ export class Api {
 
     // 以下需要權杖（App：Authorization 標頭；網頁管理：登入 Cookie）。
     const session = await this.authenticate(request);
+    await this.trackActivity(session, request, route[0]);
 
     if (is('GET', 'session')) return json(await this.sessionJson(session));
     if (is('POST', 'unpair')) return this.unpairSelf(request, session);
@@ -269,6 +287,7 @@ export class Api {
       if (is('PATCH', 'admin/server')) return json(await this.rename(session, await readJson(request)));
       if (is('GET', 'admin/audit')) return json(await this.audit(url));
       if (is('GET', 'admin/history')) return json(await this.history(session, url));
+      if (is('GET', 'admin/health')) return json(await health(this.repo, this.config));
       const admin = new AdminApi(this.repo, session);
       if (is('GET', 'admin/schema')) return json(admin.schema());
       if (is('GET', 'admin/records')) return json(await admin.list(url));
@@ -299,8 +318,9 @@ export class Api {
       setupRequired: (await this.repo.countActiveAdmins(nowMs())) === 0,
       setupConfigured: this.config.setupToken !== null,
       // 1.2.0：idempotency（重送同一個事件回傳第一次的結果）、revision（每筆資料的版本、expectedRevision 與 conflict）、
-      // history（修改前後歷史）、webSession（網頁管理以 Cookie 登入）。舊版 App 不使用這些能力，照舊運作。
-      features: ['liveLocations', 'audit', 'idempotency', 'revision', 'history', 'webSession'],
+      // history（修改前後歷史）、webSessionwebSession（網頁管理以 Cookie 登入）。
+      // 1.3.0：clientInfo（X-FleetDispatch-Client 回報 App 版本）、health（主機健康）。舊版 App 不使用這些能力，照舊運作。 App 不使用這些能力，照舊運作。
+      features: ['liveLocations', 'audit', 'idempotency', 'revision', 'history', 'webSession', 'clientInfo', 'health'],
       schemaVersion: await this.repo.schemaVersion(),
       limits: { maxEventsPerRequest: LIMITS.maxEventsPerRequest, maxBodyBytes: LIMITS.maxBodyBytes },
     };
@@ -452,6 +472,7 @@ export class Api {
       binding: role === 'driver' ? bindingOf(device) : null,
       tokenExpiresAt: Number(device.token_expires_at),
       web: { kind, until, csrf: await csrfToken(token) },
+      activity: activityOf(device),
     };
     return json(await this.sessionJson(session), 200, { 'Set-Cookie': sessionCookie(request, token, kind, until, now) });
   }
@@ -489,6 +510,7 @@ export class Api {
       binding: role === 'driver' ? bindingOf(device) : null,
       tokenExpiresAt: expiresAt,
       web: null,
+      activity: activityOf(device),
     };
   }
 
@@ -529,7 +551,27 @@ export class Api {
       binding: role === 'driver' ? bindingOf(device) : null,
       tokenExpiresAt: expiresAt,
       web: { kind, until, csrf },
+      activity: activityOf(device),
     };
+  }
+
+  /**
+   * 裝置活動（1.3.0）：App 回報的版本有變時更新；同步（快照、增量）的時間最多每 5 分鐘寫入一次。
+   * 只是管理用的紀錄：寫入失敗不影響這個請求。
+   */
+  private async trackActivity(s: Session, request: Request, route: string): Promise<void> {
+    const now = nowMs();
+    // 沒有回報（換回舊版 App）時改回未知，不留著過時的版本
+    const client = s.web ? null : parseClient(request.headers.get(CLIENT_HEADER));
+    const known = s.activity.client;
+    const changed = !s.web && (client?.version !== known?.version || client?.os !== known?.os);
+    const syncing = (route === 'snapshot' || route === 'changes') && now - (s.activity.lastSyncAt ?? 0) >= ACTIVITY_INTERVAL_MS;
+    if (!changed && !syncing) return;
+    try {
+      await this.repo.recordActivity(s.deviceId, { ...(changed ? { client } : {}), ...(syncing ? { syncAt: now } : {}) });
+    } catch (e) {
+      console.error('[fleetdispatch-server] 裝置活動', e);
+    }
   }
 
   private async sessionJson(s: Session) {
@@ -601,6 +643,7 @@ export class Api {
     await this.purgeProcessedOccasionally();
     const results: EventResult[] = [];
     for (const raw of list) results.push(await this.applyEvent(s, raw));
+    if (results.some((r) => r.status === 'applied' && r.duplicate !== true)) await this.repo.recordActivity(s.deviceId, { writeAt: nowMs() });
     return { results, cursor: await this.repo.currentSeq() };
   }
 

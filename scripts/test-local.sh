@@ -7,7 +7,8 @@
 #   scripts/test-local.sh php-sqlite [8.4]         PHP＋SQLite（需要 docker）
 #   scripts/test-local.sh php-mysql 8.4 mariadb:10.6
 #   scripts/test-local.sh php-mysql 8.1 mysql:8.0
-#   scripts/test-local.sh all                      以上全部
+#   scripts/test-local.sh all                      以上全部（依序）
+#   scripts/test-local.sh quick                    以上全部，同時執行（各自的連接埠與容器互不相干）
 #   FD_ROUNDS=5 scripts/test-local.sh php-sqlite   連跑五輪，任何一輪失敗就以失敗結束
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -17,9 +18,11 @@ ADMIN=/console-local
 NODE=$(dirname "$(command -v node)")/..
 NODE=$(cd "$NODE" && pwd)
 
+[ "$(node -p 'parseInt(process.versions.node)')" -ge 24 ] || { echo "需要 Node 24 以上（目前是 $(node -v)）" >&2; exit 2; }
+
 wait_ready() { for _ in $(seq 1 120); do curl -sf "$1" > /dev/null && return 0; sleep 0.5; done; echo "主機沒有啟動：$1" >&2; return 1; }
 conformance() { FD_BASE=$1 FD_SETUP_TOKEN=$TOKEN FD_ADMIN_PATH=$ADMIN node --test conformance/api.test.mjs conformance/web.test.mjs; }
-LOCAL_TESTS="conformance/web-session-local.test.mjs conformance/rate-limit-local.test.mjs conformance/history-retention-local.test.mjs"
+LOCAL_TESTS="conformance/migration-v3-local.test.mjs conformance/web-session-local.test.mjs conformance/rate-limit-local.test.mjs conformance/history-retention-local.test.mjs"
 
 run_node() (
   tmp=$(mktemp -d); pid=
@@ -66,7 +69,8 @@ php_inner() {
   FD_BASE=http://127.0.0.1:8081 FD_APP_DIR=/tmp/fd/app FD_INSTALL_DB=$1 FD_DB_HOST=${FD_DB:-} FD_DB_PORT=3306 FD_DB_NAME=fd_install \
     FD_DB_USER=fleetdispatch FD_DB_PASSWORD=fd-local-password node --test conformance/php-install.test.mjs
   # shellcheck disable=SC2086
-  if [ "$1" = sqlite ]; then FD_LOCAL_VARIANTS=php node --test conformance/migration-php.test.mjs $LOCAL_TESTS; fi
+  if [ "$1" = sqlite ]; then FD_LOCAL_VARIANTS=php node --test conformance/migration-php.test.mjs $LOCAL_TESTS
+  else FD_LOCAL_VARIANTS=mysql FD_DB_HOST=$FD_DB FD_DB_NAME=fd_migrate FD_DB_USER=fleetdispatch FD_DB_PASSWORD=fd-local-password node --test conformance/migration-v3-local.test.mjs; fi
 }
 
 php_run() { # 版本 類型 [docker 參數…]
@@ -85,7 +89,7 @@ run_php_mysql() (
     -e MYSQL_PASSWORD=fd-local-password "$2" > /dev/null
   cli=mysql; case $2 in mariadb*) cli=mariadb;; esac
   for _ in $(seq 1 90); do docker exec "$name" $cli -h 127.0.0.1 -ufleetdispatch -pfd-local-password fleetdispatch -e 'SELECT 1' > /dev/null 2>&1 && break; sleep 1; done
-  docker exec "$name" $cli -uroot -proot-local -e "CREATE DATABASE fd_install CHARACTER SET utf8mb4; GRANT ALL PRIVILEGES ON fd_install.* TO 'fleetdispatch'@'%'; FLUSH PRIVILEGES;" 2> /dev/null
+  docker exec "$name" $cli -uroot -proot-local -e "CREATE DATABASE fd_install CHARACTER SET utf8mb4; GRANT ALL PRIVILEGES ON fd_install.* TO 'fleetdispatch'@'%'; CREATE DATABASE fd_migrate CHARACTER SET utf8mb4; GRANT ALL PRIVILEGES ON fd_migrate.* TO 'fleetdispatch'@'%'; FLUSH PRIVILEGES;" 2> /dev/null
   php_run "$1" mysql --network "$name" -e "FD_DB=$name"
 )
 
@@ -95,7 +99,7 @@ run() {
     cloudflare) run_cloudflare ;;
     php-sqlite) run_php_sqlite "${2:-8.4}" ;;
     php-mysql) run_php_mysql "${2:-8.4}" "${3:-mariadb:10.6}" ;;
-    *) sed -n '2,12p' "$0"; exit 2 ;;
+    *) sed -n '2,13p' "$0"; exit 2 ;;
   esac
 }
 
@@ -103,6 +107,16 @@ case ${1:-} in
   __inner) php_inner "$2"; exit ;;
   __run) shift; run "$@"; exit ;;
 esac
+if [ "${1:-}" = quick ]; then
+  pids=
+  for target in node cloudflare 'php-sqlite 8.4' 'php-mysql 8.4 mariadb:10.6' 'php-mysql 8.1 mysql:8.0'; do
+    # shellcheck disable=SC2086
+    bash "$ROOT/scripts/test-local.sh" $target & pids="$pids $!"
+  done
+  failed=0
+  for pid in $pids; do wait "$pid" || failed=1; done
+  exit $failed
+fi
 failed=0
 for round in $(seq 1 "${FD_ROUNDS:-1}"); do
   if [ "${1:-}" = all ]; then set -- 'node' 'cloudflare' 'php-sqlite 8.4' 'php-mysql 8.4 mariadb:10.6' 'php-mysql 8.1 mysql:8.0'; else [ "$round" = 1 ] && set -- "$*"; fi

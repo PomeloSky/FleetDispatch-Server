@@ -1,6 +1,8 @@
 // FleetDispatch Server API v1 的共用型別（規格：docs/protocol.md）。
 // 只用可被 Node 直接去除的 TypeScript 語法（沒有 enum、namespace、參數屬性），Docker 版可直接執行 .ts。
 
+import type { ClientInfo } from './client-info.ts';
+
 export const ENTITIES = [
   'trip',
   'vehicle',
@@ -55,6 +57,8 @@ export interface Session {
   tokenExpiresAt: number;
   /** 以 Cookie 登入的網頁管理（1.2.0）；App 與 1.1 的網頁權杖（Authorization 標頭）是 null。 */
   web: WebSession | null;
+  /** 主機上記錄的裝置活動（1.3.0）：用來判斷要不要更新。 */
+  activity: { client: ClientInfo | null; lastSyncAt: number | null };
 }
 
 /** 網頁管理的登入（docs/security-review.md §1）。 */
@@ -126,6 +130,8 @@ export type WriteSource = 'app' | 'web' | 'api' | 'cascade';
 /** 部署環境提供的設定。 */
 export interface ServerConfig {
   variant: 'cloudflare' | 'php' | 'docker';
+  /** 執行環境的名稱與版本（主機健康頁顯示，1.3.0）。 */
+  runtime: string;
   /** 第一次設定的設定碼（至少 16 字元）；沒有設定時為 null。 */
   setupToken: string | null;
   /** 第一次初始化時使用的伺服器名稱。 */

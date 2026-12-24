@@ -17,6 +17,8 @@ final class Api
 
     private const TOKEN_TTL_MS = 90 * 24 * 3600 * 1000;
     private const TOUCH_INTERVAL_MS = 3600 * 1000;
+    /** 最近同步時間最多每 5 分鐘寫入一次（1.3.0）。 */
+    private const ACTIVITY_INTERVAL_MS = 5 * 60 * 1000;
     private const ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
     private const MAX_FAILURES = 10;
     private const LOCATION_STALE_MS = 300 * 1000;
@@ -56,6 +58,8 @@ final class Api
         // 1.2.0：報表（docs/reports.md）
         ['admin/reports/summary', ['GET']],
         ['admin/reports/export', ['GET']],
+        // 1.3.0：主機健康（docs/protocol.md §7.9）
+        ['admin/health', ['GET']],
     ];
 
     /** 已處理事件的保留期間（毫秒）。 */
@@ -143,6 +147,7 @@ final class Api
 
         // 以下需要權杖（App：Authorization 標頭；網頁管理：登入 Cookie）。
         $s = $this->authenticate();
+        $this->trackActivity($s, $pattern);
 
         if ($is('GET', 'session')) {
             return Response::json($this->sessionJson($s));
@@ -197,6 +202,9 @@ final class Api
             }
             if ($is('GET', 'admin/history')) {
                 return Response::json($this->history($s));
+            }
+            if ($is('GET', 'admin/health')) {
+                return Response::json(HostAdmin::health($this->repo, $this->db, $this->config));
             }
             $admin = new AdminApi($this->repo, $this->db, $s, $this->req);
             if ($is('GET', 'admin/schema')) {
@@ -285,6 +293,11 @@ final class Api
             // 1.2.0：網頁管理的登入（session 不記住、remember 記住；App 與 1.1 的網頁權杖是 null）與登入期限
             'webSession' => WebSession::kind($d['web_session']),
             'sessionUntil' => WebSession::kind($d['web_session']) === null ? null : $d['session_until'],
+            // 1.3.0：裝置活動。App 版本由用戶端回報（X-FleetDispatch-Client）；沒有回報時是 null，compatibility 是 unknown
+            'client' => $d['client_version'] === null ? null : ['version' => $d['client_version'], 'os' => $d['client_os']],
+            'compatibility' => ClientInfo::compatibility($d['platform'], $d['client_version']),
+            'lastSyncAt' => $d['last_sync_at'],
+            'lastWriteAt' => $d['last_write_at'],
         ];
     }
 
@@ -321,8 +334,9 @@ final class Api
             'time' => Util::nowMs(),
             'setupRequired' => $this->repo->countActiveAdmins(Util::nowMs()) === 0,
             'setupConfigured' => $this->config->setupToken !== null,
-            // 1.2.0：冪等、revision（expectedRevision 與 conflict）、修改前後歷史、網頁管理以 Cookie 登入；舊版 App 不使用，照舊運作。
-            'features' => ['liveLocations', 'audit', 'idempotency', 'revision', 'history', 'webSession'],
+            // 1.2.0：冪等、revision（expectedRevision 與 conflict）、修改前後歷史、網頁管理以 Cookie 登入；
+            // 1.3.0：回報 App 版本、主機健康。舊版 App 不使用，照舊運作。
+            'features' => ['liveLocations', 'audit', 'idempotency', 'revision', 'history', 'webSession', 'clientInfo', 'health'],
             'schemaVersion' => $this->db->schemaVersion(),
             'limits' => ['maxEventsPerRequest' => self::MAX_EVENTS_PER_REQUEST, 'maxBodyBytes' => self::MAX_BODY_BYTES],
         ];
@@ -579,7 +593,8 @@ final class Api
         if ($identity === null || $identity === '') {
             throw new ApiError(401, 'unauthorized', '權杖無效或已過期，請重新配對');
         }
-        return new Session($device['device_id'], $identity, $device['name'], $role, $role === 'driver' ? self::bindingOf($device) : null, $expiresAt);
+        return new Session($device['device_id'], $identity, $device['name'], $role, $role === 'driver' ? self::bindingOf($device) : null, $expiresAt,
+            null, self::activityOf($device));
     }
 
     /**
@@ -614,8 +629,47 @@ final class Api
         $role = Rules::isRole($device['role']) ? $device['role'] : 'viewer';
         return new Session(
             $device['device_id'], $device['identity'], $device['name'], $role, $role === 'driver' ? self::bindingOf($device) : null, $expiresAt,
-            ['kind' => $kind, 'until' => $until, 'csrf' => $csrf],
+            ['kind' => $kind, 'until' => $until, 'csrf' => $csrf], self::activityOf($device),
         );
+    }
+
+    /**
+     * @param array<string, mixed> $d
+     * @return array{client: array{version: string, os: string|null}|null, lastSyncAt: int|null}
+     */
+    private static function activityOf(array $d): array
+    {
+        return [
+            'client' => $d['client_version'] === null ? null : ['version' => $d['client_version'], 'os' => $d['client_os']],
+            'lastSyncAt' => $d['last_sync_at'],
+        ];
+    }
+
+    /**
+     * 裝置活動（1.3.0）：App 回報的版本有變時更新（沒有回報時改回未知）；同步（快照、增量）的時間最多每 5 分鐘寫入一次。
+     * 只是管理用的紀錄：寫入失敗不影響這個請求。
+     */
+    private function trackActivity(Session $s, string $route): void
+    {
+        $now = Util::nowMs();
+        $activity = [];
+        if ($s->web === null) {
+            $client = ClientInfo::parse($this->req->header(ClientInfo::HEADER));
+            if ($client !== $s->activity['client']) {
+                $activity['client'] = $client;
+            }
+        }
+        if (($route === 'snapshot' || $route === 'changes') && $now - ($s->activity['lastSyncAt'] ?? 0) >= self::ACTIVITY_INTERVAL_MS) {
+            $activity['syncAt'] = $now;
+        }
+        if ($activity === []) {
+            return;
+        }
+        try {
+            $this->repo->recordActivity($s->deviceId, $activity);
+        } catch (\PDOException $e) {
+            App::logThrowable($e);
+        }
     }
 
     /** @return array<string, mixed> */
@@ -749,8 +803,14 @@ final class Api
             }
         }
         $results = [];
+        $written = false;
         foreach ($list as $raw) {
-            $results[] = $this->applyEvent($s, $raw);
+            $result = $this->applyEvent($s, $raw);
+            $written = $written || ($result['status'] === 'applied' && ($result['duplicate'] ?? false) !== true);
+            $results[] = $result;
+        }
+        if ($written) {
+            $this->repo->recordActivity($s->deviceId, ['writeAt' => Util::nowMs()]);
         }
         return ['results' => $results, 'cursor' => $this->repo->currentSeq()];
     }

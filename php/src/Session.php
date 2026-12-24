@@ -15,6 +15,7 @@ final class Session
      * @param array{driverUuid: string, driverName: string}|null $binding 綁定的駕駛人（只有駕駛有）
      * @param array{kind: string, until: int, csrf: string}|null $web 以 Cookie 登入的網頁管理（1.2.0）：種類（session、remember）、
      *                                                              登入期限、CSRF 權杖；App 與 1.1 的網頁權杖是 null
+     * @param array{client: array{version: string, os: string|null}|null, lastSyncAt: int|null} $activity 主機上記錄的裝置活動（1.3.0）：用來判斷要不要更新
      */
     public function __construct(
         public readonly string $deviceId,
@@ -24,6 +25,7 @@ final class Session
         public readonly ?array $binding,
         public readonly int $tokenExpiresAt,
         public readonly ?array $web = null,
+        public readonly array $activity = ['client' => null, 'lastSyncAt' => null],
     ) {
     }
 }

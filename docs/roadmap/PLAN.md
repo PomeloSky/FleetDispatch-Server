@@ -7,7 +7,7 @@ App 側的項目只在 [CONTRACT.md](CONTRACT.md) 以「主機提供的能力」
 
 - 分支 `feat/server-1.3`、`feat/server-1.4`、`feat/server-1.5`。第一版從最新的 `origin/main` 開始；之後的版本在前一版合併後從 `main` 開始，還沒合併就從前一版通過驗收的 SHA 開始並記下基底。
 - 不直接推 `main`、不 force push、不刪歷史分支、不自動合併、不部署、不發布、不存取正式主機或真實車隊的資料。
-- 不新增付費服務或付費 CI，不使用中國開發的模型或服務。
+- 不新增付費服務或付費 CI。
 - 每一批只處理一個可驗收的變更：測試 → 實作 → 檢查 diff → 執行驗證 → 更新 STATUS.md → commit → push → 核對遠端 SHA。
 - 三種部署（Cloudflare D1、Docker／Node、PHP）行為一致；舊 App（8.0、8.1）、1.1／1.2 的資料與既有設定照舊可用；缺能力時明確降級。
 - 沒有實際執行的測試不標示 PASS。狀態：TODO、DOING、IMPLEMENTED、PASS、FAIL、BLOCKED、NOT RUN。

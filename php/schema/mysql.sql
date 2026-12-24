@@ -51,6 +51,10 @@ CREATE TABLE IF NOT EXISTS fd_devices (
     identity VARCHAR(36) NULL,
     web_session VARCHAR(16) NULL,
     session_until BIGINT NULL,
+    client_version VARCHAR(40) NULL,
+    client_os VARCHAR(40) NULL,
+    last_sync_at BIGINT NULL,
+    last_write_at BIGINT NULL,
     PRIMARY KEY (device_id),
     UNIQUE KEY fd_devices_token (token_hash)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
@@ -80,7 +84,9 @@ CREATE TABLE IF NOT EXISTS fd_audit (
     entity_id VARCHAR(36) NOT NULL,
     operation VARCHAR(16) NOT NULL,
     summary TEXT NOT NULL,
-    PRIMARY KEY (id)
+    outcome VARCHAR(16) NOT NULL DEFAULT 'ok',
+    PRIMARY KEY (id),
+    KEY fd_audit_at (at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE IF NOT EXISTS fd_locations (
@@ -142,4 +148,25 @@ CREATE TABLE IF NOT EXISTS fd_processed_events (
     at BIGINT NOT NULL,
     PRIMARY KEY (device_id, event_id),
     KEY fd_processed_at (at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+-- 1.3.0（資料表版本 4）：兩步驟驗證的驗證器與恢復碼（只存雜湊）。既有的主機由程式自動遷移。
+
+CREATE TABLE IF NOT EXISTS fd_totp (
+    id VARCHAR(36) NOT NULL,
+    label VARCHAR(255) NOT NULL,
+    secret VARCHAR(128) NOT NULL,
+    created_by VARCHAR(36) NOT NULL,
+    created_at BIGINT NOT NULL,
+    confirmed_at BIGINT NULL,
+    last_step BIGINT NOT NULL DEFAULT 0,
+    last_used_at BIGINT NULL,
+    PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+CREATE TABLE IF NOT EXISTS fd_recovery_codes (
+    code_hash VARCHAR(64) NOT NULL,
+    created_at BIGINT NOT NULL,
+    used_at BIGINT NULL,
+    PRIMARY KEY (code_hash)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

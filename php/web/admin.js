@@ -52,7 +52,7 @@
   };
   const ENTITY_ROUTE = Object.fromEntries(Object.entries(LIST_ROUTES).map(([r, e]) => [e, r]));
   /** 子分頁所屬的側欄項目。 */
-  const ROUTE_NAV = { workorders: 'inspections', maintitems: 'maintenance', parts: 'maintenance', audit: 'history' };
+  const ROUTE_NAV = { workorders: 'inspections', maintitems: 'maintenance', parts: 'maintenance', audit: 'history', health: 'settings' };
   const ENTITY_NAV = {
     trip: 'trips', vehicle: 'vehicles', driver: 'drivers', tripRequest: 'requests', inspection: 'inspections', workOrder: 'inspections',
     maintenance: 'maintenance', maintenanceItem: 'maintenance', part: 'maintenance', preset: 'settings',
@@ -61,6 +61,24 @@
     inspections: [['inspections', '巡檢'], ['workorders', '工單']],
     maintenance: [['maintenance', '保養紀錄'], ['maintitems', '保養項目'], ['parts', '零件']],
     history: [['history', '修改前後歷史'], ['audit', '稽核紀錄']],
+    settings: [['settings', '主機設定'], ['health', '主機健康']],
+  };
+  /** 裝置的 App 版本相容性（1.3.0）。 */
+  const COMPAT = {
+    current: ['完整支援', 'ok'], limited: ['可用，不支援版本衝突', 'warn'], unsupported: ['版本太舊', 'danger'], unknown: ['未知版本', ''], web: ['網頁', ''],
+  };
+  /** 主機健康頁的項目（1.3.0）：標題、說明、相關畫面。 */
+  const HEALTH_ISSUE = {
+    'schema-mismatch': ['資料表版本與程式不一致', '請重新整理一次；仍然出現時請查看主機的日誌。'],
+    'corrupt-records': ['內容損壞的資料', '這些資料無法讀取，不會送到 App。請先備份，再從最近的備份還原。'],
+    'no-app-admin': ['沒有 App 是管理員', '只有瀏覽器是管理員時，登入到期或清除瀏覽器資料後就要用設定碼恢復。建議讓一台手機或平板也成為管理員。', '#codes', '建立配對碼'],
+    'admin-expiring': ['所有管理員的登入都將在 3 天內到期', '請先建立管理員配對碼，或打開 App 同步一次。', '#codes', '建立配對碼'],
+    'unsupported-clients': ['有裝置的 App 版本太舊', '請更新到 8.0 以上。', '#devices', '查看裝置'],
+    'failed-logins': ['過去 24 小時有很多次登入或配對失敗', '如果不是自己人輸入錯誤，建議把網頁管理的網址改成不容易猜到的路徑。'],
+    conflicts: ['過去 24 小時的版本衝突', '兩台裝置改了同一筆資料；沒有寫入的內容保留在修改歷史。', '#history?outcome=notApplied', '查看'],
+    'rejected-events': ['過去 24 小時被拒絕的修改', '通常是角色或資料範圍不允許。', '#history?outcome=notApplied', '查看'],
+    'orphan-records': ['找不到車輛的紀錄', '車趟、保養、工單或巡檢的車牌已經沒有對應的車輛；資料仍然保留。'],
+    'stale-devices': ['超過 14 天沒有連線的裝置', '不再使用的裝置建議解除配對。', '#devices', '查看裝置'],
   };
   const TTL_OPTIONS = [[60, '1 小時'], [1440, '1 天'], [4320, '3 天'], [10080, '7 天']];
 
@@ -165,6 +183,11 @@
     if (s < 86400) return `${Math.floor(s / 3600)} 小時前`;
     if (s < 86400 * 30) return `${Math.floor(s / 86400)} 天前`;
     return fmtDate(ms);
+  }
+  function fmtBytes(n) {
+    if (typeof n !== 'number' || !isFinite(n)) return '—';
+    if (n < 1024) return `${n} B`;
+    return n < 1048576 ? `${fmtNum(n / 1024, 0)} KB` : `${fmtNum(n / 1048576, 1)} MB`;
   }
   const appleMs = (s) => (typeof s === 'number' && isFinite(s) ? (s + APPLE_EPOCH) * 1000 : null);
   const text = (v) => (typeof v === 'string' && v.trim() !== '' ? v : '—');
@@ -1863,15 +1886,18 @@
       return h('tr', { class: active ? null : 'dim' },
         h('td', null, h('div', { text: d.name }),
           h('div', { class: 'muted', text: [PLATFORM[d.platform] || d.platform, webLogin, shortId(d.deviceId)].filter(Boolean).join('・') }),
+          h('div', { class: 'muted small', text: `配對 ${fmtDate(d.pairedAt)}` }),
           d.sessionUntil && active ? h('div', { class: 'muted', text: `登入期限 ${fmtTime(d.sessionUntil)}` }) : null,
           mine ? h('span', { class: 'chip accent', text: '這個瀏覽器' }) : null),
         h('td', null, roleSel),
         h('td', null, bindSel, bound ? h('div', null, recordLink('driver', bound.id, '駕駛人資料')) : null),
-        h('td', { class: 'nowrap', title: fmtTime(d.lastSeenAt), text: fmtAgo(d.lastSeenAt) }),
-        h('td', { class: 'num opt', text: fmtDate(d.pairedAt) }),
+        h('td', { class: 'nowrap' }, h('div', { title: fmtTime(d.lastSeenAt), text: fmtAgo(d.lastSeenAt) }),
+          d.lastSyncAt ? h('div', { class: 'muted small', title: fmtTime(d.lastSyncAt), text: `同步 ${fmtAgo(d.lastSyncAt)}` }) : null,
+          d.lastWriteAt ? h('div', { class: 'muted small', title: fmtTime(d.lastWriteAt), text: `寫入 ${fmtAgo(d.lastWriteAt)}` }) : null),
+        h('td', null, clientCell(d)),
         h('td', null, statusChip),
-        h('td', null, h('a', { href: hashFor('trips', new URLSearchParams({ deviceId: d.deviceId })), class: 'small', text: '建立的車趟' })),
-        h('td', null, d.revokedAt === null && !mine
+        h('td', { class: 'nowrap' }, h('div', null, h('a', { href: hashFor('trips', new URLSearchParams({ deviceId: d.deviceId })), class: 'small', text: '建立的車趟' })),
+          d.revokedAt === null && !mine
           ? h('button', { class: 'btn danger small', type: 'button', text: '解除配對', onclick: () => unpairDevice(d) }) : null));
     });
     const toggle = h('input', { type: 'checkbox', id: 'show-revoked', checked: state.showRevoked });
@@ -1879,10 +1905,23 @@
       state.showRevoked = toggle.checked;
       renderRoute();
     });
-    clear(panel).append(card('裝置', '配對到這台主機的 App 與瀏覽器（主機沒有使用者帳號，角色屬於裝置）。角色與綁定的駕駛人改了之後，該裝置下次同步時生效；解除配對後它就不能再連線，網頁管理的登入也立即失效。「最近連線」App 每小時、網頁管理每 5 分鐘更新一次。',
+    clear(panel).append(card('裝置', '配對到這台主機的 App 與瀏覽器（主機沒有使用者帳號，角色屬於裝置）。角色與綁定的駕駛人改了之後，該裝置下次同步時生效；解除配對後它就不能再連線，網頁管理的登入也立即失效。「最近連線」App 每小時、網頁管理與同步時間每 5 分鐘更新一次。App 8.1 以前不會回報版本，顯示「未知版本」。',
       h('div', { class: 'row' }, h('label', { class: 'check', for: 'show-revoked' }, toggle, '顯示已解除配對的裝置'), h('span', { class: 'spacer' }), refreshButton()),
-      table(['裝置', '角色', '綁定駕駛人', '最近連線', '配對日期', '狀態', '資料', ''], rows, '還沒有配對的裝置。')));
+      table(['裝置', '角色', '綁定駕駛人', '最近連線', 'App 版本', '狀態', ''], rows, '還沒有配對的裝置。')));
   }
+
+  /** App 版本與相容性：舊版 App 不回報時明確顯示未知。 */
+  function clientCell(d) {
+    if (d.platform === 'web') return h('span', { class: 'muted', text: '—' });
+    const [label, kind] = COMPAT[d.compatibility] || COMPAT.unknown;
+    return [d.client ? h('div', { class: 'mono', text: d.client.version }) : null,
+      d.client && d.client.os ? h('div', { class: 'muted small', text: osText(d.client.os) }) : null,
+      h('span', { class: ('chip ' + kind).trim(), text: label })];
+  }
+  const osText = (os) => {
+    const [name, version] = os.split(' ');
+    return `${PLATFORM[name] || name} ${version || ''}`.trim();
+  };
 
   async function patchDevice(d, body) {
     try {
@@ -2269,6 +2308,7 @@
     const me = state.me;
     const info = state.info;
     clear(panel).append(
+      card('主機設定', null, subtabs('settings')),
       card('主機名稱', null, form),
       card('派車預設值', 'App 出車時帶入的起點、目的地、任務與公司名稱（報表封面）。',
         presets.records.length ? h('ul', null, presets.records.map((r) => h('li', null, recordLink('preset', r.id, titleOf('preset', r.payload)))))
@@ -2290,8 +2330,42 @@
         h('p', { class: 'mono', text: location.origin + BASE + ADMIN })));
   }
 
+  // ───────── 主機健康（1.3.0） ─────────
+
+  async function viewHealth(panel) {
+    const r = await call('GET', 'admin/health');
+    const SEVERITY = { error: ['需要處理', 'danger'], warning: ['注意', 'warn'], info: ['提醒', 'accent'] };
+    const issues = r.issues.map((i) => {
+      const [title, hint, href, link] = HEALTH_ISSUE[i.code] || [i.code, ''];
+      const [label, kind] = SEVERITY[i.severity] || SEVERITY.info;
+      return h('li', null, h('span', { class: 'chip ' + kind, text: label }),
+        h('div', null, h('strong', { text: i.count > 1 ? `${title}（${fmtNum(i.count, 0)}）` : title }), h('div', { class: 'muted small', text: hint }),
+          href ? h('a', { href, class: 'small', text: link }) : null));
+    });
+    const stat = (k, v) => h('div', { class: 'stat' }, h('div', { class: 'k', text: k }), h('div', { class: 'v', text: fmtNum(v, 0) }));
+    const facts = (...pairs) => h('dl', { class: 'facts' }, pairs.map(([k, v]) => [h('dt', { text: k }), h('dd', { text: v })]));
+    const d = r.devices;
+    const s = r.sync.last24h;
+    clear(panel).append(
+      card('主機健康', '這台主機的版本、資料量、同步與異常。這一頁只讀取，不會修改任何資料。', subtabs('health'),
+        issues.length ? h('ul', { class: 'checks' }, issues) : banner('info', '沒有發現異常'),
+        h('div', { class: 'row end' }, h('span', { class: 'muted small', text: `檢查時間 ${fmtTime(r.time)}` }), refreshButton())),
+      card('版本', null, facts(
+        ['主機版本', r.server.serverVersion], ['部署方式', VARIANT[r.server.variant] || r.server.variant], ['執行環境', r.server.runtime],
+        ['資料庫', r.server.database], ['資料表版本', `${r.server.schemaVersion}（這個版本需要 ${r.server.expectedSchemaVersion}）`],
+        ['建立日期', fmtDate(r.server.createdAt)], ['修改歷史保留', r.server.historyRetentionDays ? `${r.server.historyRetentionDays} 天` : '不自動刪除'])),
+      card('同步', null, h('div', { class: 'stats' }, stat('24 小時套用', s.applied), stat('版本衝突', s.conflict), stat('被拒絕', s.rejected), stat('略過', s.ignored)),
+        facts(['最近一次寫入', fmtAgo(r.sync.lastWriteAt)], ['最近一次同步', fmtAgo(r.sync.lastSyncAt)], ['24 小時登入失敗', `${r.sync.failedLogins24h} 次`])),
+      card('裝置', null, h('div', { class: 'stats' }, stat('有效裝置', d.active), stat('管理員', d.admins), stat('未知版本', d.unknown), stat('很久沒連線', d.stale)),
+        h('div', { class: 'row end' }, h('a', { href: '#devices', class: 'small', text: '查看裝置' }))),
+      card('資料量', null, table(['資料', '有效', '已刪除的紀錄'], r.data.records.map((x) => h('tr', null,
+        h('td', { text: ENTITY[x.entity] || x.entity }), h('td', { class: 'num', text: fmtNum(x.live, 0) }), h('td', { class: 'num', text: fmtNum(x.deleted, 0) }))), '沒有資料。'),
+        facts(['資料庫大小', fmtBytes(r.data.databaseBytes)], ['修改前後歷史', `${fmtNum(r.data.history, 0)} 筆`], ['稽核紀錄', `${fmtNum(r.data.audit, 0)} 筆`],
+          ['已處理事件（保留 30 天）', `${fmtNum(r.data.processedEvents, 0)} 筆`], ['即時位置', `${fmtNum(r.data.locations, 0)} 筆`])));
+  }
+
   const VIEWS = {
-    overview: viewOverview, devices: viewDevices, codes: viewCodes, locations: viewLocations, reports: viewReports,
+    health: viewHealth, overview: viewOverview, devices: viewDevices, codes: viewCodes, locations: viewLocations, reports: viewReports,
     history: viewHistory, audit: viewAudit, settings: viewSettings,
   };
 

@@ -15,8 +15,22 @@ namespace FleetDispatch;
  */
 final class Db
 {
-    /** 資料表版本：1（1.0–1.1）、2（1.2.0：每筆資料的 revision、修改前後歷史、已處理事件）。 */
-    public const SCHEMA_VERSION = 3;
+    /**
+     * 資料表版本：1（1.0–1.1）、2（1.2.0：每筆資料的 revision、修改前後歷史、已處理事件）、3（1.2.0：網頁登入的期限）、
+     * 4（1.3.0：裝置的 App 版本與同步時間、稽核紀錄的結果、兩步驟驗證）。
+     */
+    public const SCHEMA_VERSION = 4;
+
+    /** 1.3.0 新增的資料表。 */
+    private const V4_TABLES = ['fd_totp', 'fd_recovery_codes'];
+    /** 1.3.0 新增的欄位：[資料表, 欄位, SQLite 型別, MySQL 型別]。 */
+    private const V4_COLUMNS = [
+        ['fd_devices', 'client_version', 'TEXT', 'VARCHAR(40) NULL'],
+        ['fd_devices', 'client_os', 'TEXT', 'VARCHAR(40) NULL'],
+        ['fd_devices', 'last_sync_at', 'INTEGER', 'BIGINT NULL'],
+        ['fd_devices', 'last_write_at', 'INTEGER', 'BIGINT NULL'],
+        ['fd_audit', 'outcome', "TEXT NOT NULL DEFAULT 'ok'", "VARCHAR(16) NOT NULL DEFAULT 'ok'"],
+    ];
 
     /** 1.2.0 新增的資料表（從版本 1 遷移時，從結構檔取出這些敘述執行）。 */
     private const V2_TABLES = ['fd_record_history', 'fd_processed_events'];
@@ -402,14 +416,7 @@ final class Db
                     ? 'ALTER TABLE fd_records ADD COLUMN revision INTEGER NOT NULL DEFAULT 0'
                     : 'ALTER TABLE fd_records ADD COLUMN revision BIGINT NOT NULL DEFAULT 0');
             }
-            foreach ($this->schemaStatements($schemaDir) as $sql) {
-                foreach (self::V2_TABLES as $table) {
-                    if (str_contains($sql, $table)) {
-                        $this->pdo->exec($sql);
-                        break;
-                    }
-                }
-            }
+            $this->createTables($schemaDir, self::V2_TABLES);
             // 既有資料的版本從 1 開始（之後的寫入再加 1）
             $this->run('UPDATE fd_records SET revision = 1 WHERE revision = 0');
             // 1.0–1.1 的稽核摘要含駕駛人的個資（證號、電話、備註）：清除摘要，保留誰、何時、做了什麼（docs/audit-history.md）
@@ -442,12 +449,86 @@ final class Db
             );
             $this->run("UPDATE fd_meta SET v = '3' WHERE k = 'schema'");
             error_log('[fleetdispatch-server] 資料表已由版本 ' . $v . ' 升級到 3');
+            $v = 3;
+        }
+        if ($v < 4) {
+            foreach (self::V4_COLUMNS as [$table, $column, $sqlite, $mysql]) {
+                if (!$this->hasColumn($table, $column)) {
+                    $this->pdo->exec("ALTER TABLE {$table} ADD COLUMN {$column} " . ($this->driver === 'sqlite' ? $sqlite : $mysql));
+                }
+            }
+            $this->createTables($schemaDir, self::V4_TABLES);
+            if ($this->driver === 'sqlite') {
+                $this->pdo->exec('CREATE INDEX IF NOT EXISTS fd_audit_at ON fd_audit (at)');
+            } elseif (!$this->hasIndex('fd_audit', 'fd_audit_at')) {
+                $this->pdo->exec('ALTER TABLE fd_audit ADD KEY fd_audit_at (at)');
+            }
+            $this->run("UPDATE fd_meta SET v = '4' WHERE k = 'schema'");
+            error_log('[fleetdispatch-server] 資料表已由版本 ' . $v . ' 升級到 4');
         }
     }
 
     /**
-     * 手動匯入（帳號沒有建表權限時，以 phpMyAdmin 匯入結構檔）的資料表的版本：1.1 的結構檔是 1；1.2.0 的結構檔是目前版本，
-     * 不需要遷移（這種帳號通常也沒有 ALTER 權限）。
+     * 執行結構檔中屬於這些資料表的敘述（都是 IF NOT EXISTS，可重複執行）。
+     *
+     * @param list<string> $tables
+     */
+    private function createTables(string $schemaDir, array $tables): void
+    {
+        foreach ($this->schemaStatements($schemaDir) as $sql) {
+            foreach ($tables as $table) {
+                if (preg_match('/\b' . $table . '\b/', $sql) === 1) {
+                    $this->pdo->exec($sql);
+                    break;
+                }
+            }
+        }
+    }
+
+    private function hasIndex(string $table, string $index): bool
+    {
+        return (int) $this->value(
+            'SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?',
+            [$table, $index],
+        ) > 0;
+    }
+
+    private function hasTable(string $table): bool
+    {
+        try {
+            $this->pdo->query("SELECT 1 FROM {$table} WHERE 1 = 0");
+            return true;
+        } catch (\PDOException) {
+            return false;
+        }
+    }
+
+    /**
+     * 主機健康頁（1.3.0）：資料庫的名稱與版本、大小（位元組；無法取得時 null）。只讀取。
+     *
+     * @return array{database: string, bytes: int|null}
+     */
+    public function describe(): array
+    {
+        if ($this->driver === 'sqlite') {
+            return [
+                'database' => 'SQLite ' . (string) $this->value('SELECT sqlite_version()'),
+                'bytes' => (int) $this->value('PRAGMA page_count') * (int) $this->value('PRAGMA page_size'),
+            ];
+        }
+        $version = (string) $this->value('SELECT VERSION()');
+        $bytes = $this->value(
+            "SELECT SUM(DATA_LENGTH + INDEX_LENGTH) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME LIKE 'fd\\_%'",
+        );
+        return [
+            'database' => (stripos($version, 'mariadb') !== false ? 'MariaDB ' : 'MySQL ') . preg_replace('/^([0-9.]+).*$/s', '$1', $version),
+            'bytes' => $bytes === null ? null : (int) $bytes,
+        ];
+    }
+
+    /**
+     * 手動匯入（帳號沒有建表權限時，以 phpMyAdmin 匯入結構檔）的資料表的版本：1.1 的結構檔是 1、1.2.0 是 3、1.3.0 是 4；
+     * 是目前版本時不需要遷移（這種帳號通常也沒有 ALTER 權限）。
      */
     private function detectVersion(): int
     {
@@ -455,14 +536,22 @@ final class Db
             return 1;
         }
         foreach (self::V2_TABLES as $table) {
-            try {
-                $this->pdo->query("SELECT 1 FROM {$table} WHERE 1 = 0");
-            } catch (\PDOException) {
+            if (!$this->hasTable($table)) {
                 return 1;
             }
         }
         if (!$this->hasColumn('fd_devices', 'web_session') || !$this->hasColumn('fd_devices', 'session_until')) {
             return 2;
+        }
+        foreach (self::V4_TABLES as $table) {
+            if (!$this->hasTable($table)) {
+                return 3;
+            }
+        }
+        foreach (self::V4_COLUMNS as [$table, $column]) {
+            if (!$this->hasColumn($table, $column)) {
+                return 3;
+            }
         }
         return self::SCHEMA_VERSION;
     }

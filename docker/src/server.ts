@@ -58,6 +58,13 @@ class NodeSqliteDb implements SqlDb {
     }
   }
 
+  async describe(): Promise<{ database: string; bytes: number | null }> {
+    const v = this.db.prepare('SELECT sqlite_version() AS v').get() as { v: string };
+    const pages = this.db.prepare('PRAGMA page_count').get() as { page_count: number };
+    const size = this.db.prepare('PRAGMA page_size').get() as { page_size: number };
+    return { database: `SQLite ${v.v}`, bytes: Number(pages.page_count) * Number(size.page_size) };
+  }
+
   close(): void {
     this.db.close();
   }
@@ -96,6 +103,7 @@ if (retention.error) console.error(retention.error);
 
 const config: ServerConfig = {
   variant: 'docker',
+  runtime: `Node.js ${process.versions.node}`,
   setupToken: setupToken(),
   defaultName: process.env.FD_SERVER_NAME?.trim() || 'FleetDispatch Server',
   adminPath: admin.path,
