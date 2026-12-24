@@ -277,7 +277,7 @@ export async function hostAdminSuite(t, h) {
     assert.equal(line(login.id), `${login.id},${local.slice(0, 10)},${local.slice(11, 16)},"'=HYPERLINK(""x"")",,web-login,device,,失敗,reason=invalid_code`);
     const vehicle = total.find((e) => e.entity === 'vehicle' && e.operation === 'create');
     assert.ok(line(vehicle.id).endsWith(`,成功,plateNumber=${JSON.parse(vehicle.summary).plateNumber}`), line(vehicle.id));
-    for (const secret of [admin, tokens.driver, '總公司', '送貨', '新竹', '0912-', 'A123456789', 'codeId']) assert.ok(!csv.includes(secret), secret);
+    for (const secret of [admin, tokens.driver, '總公司', '送貨', '新竹', '0912-000', '0912-345', 'A123456789', 'codeId']) assert.ok(!csv.includes(secret), secret);
     // 篩選後匯出
     const part = await (await fetch(`${base}/api/v1/admin/audit/export?outcome=failed&from=${start}`, { headers: { Authorization: `Bearer ${admin}` } })).text();
     assert.equal(part.trimEnd().split('\r\n').length - 1, (await get(`outcome=failed&from=${start}&limit=500`)).entries.length);

@@ -205,7 +205,7 @@ App 可以在每個請求帶 `X-FleetDispatch-Client: app/<版本>[+<build>][; <
   - `driver`：綁定的那一位完整，其他人遮蔽。
   - 其他種類：全部。
 
-**遮蔽**駕駛人：只保留 `entityUUID`、`name`、`lastModifiedAt`，`licenseNumber`、`phoneNumber`、`notes` 改為空字串，其他欄位（包括 `licenseExpiryDate` 與主機不認得的）移除（1.3.0；之前只移除 `licenseExpiryDate`）。
+**遮蔽**駕駛人：只保留 `entityUUID`、`name`、`lastModifiedAt`、`isArchived`、`archivedAt`，`licenseNumber`、`phoneNumber`、`notes` 改為空字串，其他欄位（包括 `licenseExpiryDate` 與主機不認得的）移除（1.3.0；之前只移除 `licenseExpiryDate`）。
 每一個端點與欄位的規則整理在 [`authorization.md`](authorization.md)。
 
 ## 6. 讀取：全量與增量
@@ -494,7 +494,7 @@ App 的資料格式中，巡檢、工單與車趟之間沒有直接的關聯欄�
 同一組驗證碼只能用一次。**啟用之後**，下面的請求本體要另外帶 `totp`（6 位數，可以有空白）或 `recoveryCode`：
 
 - `POST /web/login`，以及 `POST /pair` 使用管理員的配對碼或設定碼時。先檢查配對碼，錯誤時照舊回 `401 invalid_code`；配對碼正確但沒有帶、或第二步錯誤時，
-  回 `403 totp_required`、`403 totp_invalid`，**配對碼不會被用掉**，可以直接重送。駕駛與檢視者的配對、已經配對的裝置都不受影響。
+  回 `403 totp_required`、`403 totp_invalid`，**配對碼不會被用掉**，可以直接重送。App 8.1 以前配對時只顯示錯誤代碼（`totp_required`），不顯示主機的說明。駕駛與檢視者的配對、已經配對的裝置都不受影響。
 - 管理驗證器的端點（下表標示「第二步」）。
 
 **敏感操作**：建立管理員配對碼、把裝置改成管理員、匯出報表與稽核紀錄、`GET /admin/history?pii=1`。這台裝置最近 15 分鐘內沒有通過第二步時回
@@ -532,12 +532,12 @@ App 的資料格式中，巡檢、工單與車趟之間沒有直接的關聯欄�
   "product": "FleetDispatch Server", "apiVersion": 1, "serverVersion": "1.0.0", "variant": "docker",
   "serverId": "UUID", "name": "優良運輸", "time": 1793616000000,
   "setupRequired": false, "setupConfigured": true,
-  "features": ["liveLocations", "audit", "idempotency", "revision", "history", "webSession", "clientInfo", "health", "webSessions", "auditFilter"], "schemaVersion": 4,
+  "features": ["liveLocations", "audit", "idempotency", "revision", "history", "webSession", "clientInfo", "health", "webSessions", "auditFilter", "totp"], "schemaVersion": 4,
   "limits": { "maxEventsPerRequest": 500, "maxBodyBytes": 5242880 }
 }
 ```
 
-- `features`（1.2.0 新增 `idempotency`、`revision`、`history`、`webSession`；1.3.0 新增 `clientInfo`、`health`、`webSessions`、`auditFilter`）：用戶端只在主機宣告時使用對應的能力。`schemaVersion`：資料表版本（1.2.0 是 3、1.3.0 是 4）。
+- `features`（1.2.0 新增 `idempotency`、`revision`、`history`、`webSession`；1.3.0 新增 `clientInfo`、`health`、`webSessions`、`auditFilter`、`totp`）：用戶端只在主機宣告時使用對應的能力。`schemaVersion`：資料表版本（1.2.0 是 3、1.3.0 是 4）。
 
 - `variant`：`cloudflare`、`php`、`docker`。
 - `setupRequired`：沒有可以使用的管理員（§3.1；下一次配對要用設定碼）。`setupConfigured`：部署時有設定設定碼。

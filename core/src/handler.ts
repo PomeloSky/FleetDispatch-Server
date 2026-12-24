@@ -27,6 +27,7 @@ import {
 import type { WebSessionKind } from './web-session.ts';
 
 export const LIMITS = { maxEventsPerRequest: 500, maxBodyBytes: 5 * 1024 * 1024, maxPayloadBytes: 1024 * 1024 };
+const TOTP_REQUIRED = '這台主機已啟用兩步驟驗證，請輸入驗證器 App 的 6 位數驗證碼或恢復碼';
 const TOKEN_TTL_MS = 90 * 24 * 3600 * 1000;
 const TOUCH_INTERVAL_MS = 3600 * 1000;
 /** 最近同步時間最多每 5 分鐘寫入一次（1.3.0）。 */
@@ -737,7 +738,7 @@ export class Api {
     if (!(await this.totpEnforced())) return null;
     const totp = str(body.totp);
     const recovery = str(body.recoveryCode);
-    if (!totp && !recovery) throw new ApiError(403, 'totp_required', '這台主機已啟用兩步驟驗證，請輸入驗證器 App 的 6 位數驗證碼或恢復碼');
+    if (!totp && !recovery) throw new ApiError(403, 'totp_required', TOTP_REQUIRED);
     const factor = recovery ? await this.checkRecoveryCode(recovery, now) : await this.checkTotp(totp!, now);
     if (factor) {
       await this.repo.clearAttempts(TOTP_KEY);
@@ -811,10 +812,12 @@ export class Api {
     if (!label) throw badRequest('label 必須是 1–50 個字元');
     const now = nowMs();
     if ((await this.repo.listTotp()).length >= MAX_AUTHENTICATORS) throw new ApiError(409, 'too_many_authenticators', `最多 ${MAX_AUTHENTICATORS} 個驗證器`);
-    await this.stepUp(s, body, now);
+    const factor = await this.stepUp(s, body, now);
     const id = crypto.randomUUID().toUpperCase();
     const secret = newTotpSecret();
-    await this.repo.createTotp({ id, label, secret, createdBy: s.deviceId }, now, TOTP_PENDING_MS);
+    if (!(await this.repo.createTotp({ id, label, secret, createdBy: s.deviceId }, now, TOTP_PENDING_MS, factor === null && !this.config.totpDisabled))) {
+      throw new ApiError(403, 'totp_required', TOTP_REQUIRED);
+    }
     return { id, label, secret, uri: totpUri(secret, label, (await this.repo.meta()).name), expiresAt: now + TOTP_PENDING_MS };
   }
 
@@ -826,9 +829,8 @@ export class Api {
     if (!row) throw new ApiError(404, 'not_found', '找不到這個驗證器，或登記已經逾時，請重新登記');
     const digits = normalizeTotp(str(body.totp) ?? '');
     const step = digits === null ? null : totpStep(row.secret, digits, now);
-    if (step === null || !(await this.repo.confirmTotp(row.id, step, now))) {
-      throw new ApiError(403, 'totp_invalid', '驗證碼不符，請確認手機的時間是自動設定，再輸入目前顯示的驗證碼');
-    }
+    if (step === null) throw new ApiError(403, 'totp_invalid', '驗證碼不符，請確認手機的時間是自動設定，再輸入目前顯示的驗證碼');
+    if (!(await this.repo.confirmTotp(row.id, step, now))) throw new ApiError(404, 'not_found', '找不到這個驗證器，或登記已經逾時，請重新登記');
     await this.repo.setMfaAt(s.deviceId, now);
     const first = (await this.repo.listTotp()).length === 1;
     await this.auditOp(s, 'totp', row.id, first ? 'enable' : 'create', { label: row.label });

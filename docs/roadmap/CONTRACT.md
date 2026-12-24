@@ -21,8 +21,8 @@ App 側是否已使用、是否整合成功，以 App repo 的紀錄為準；沒
 | 網頁工作階段 | `GET /admin/web-sessions`、`DELETE …/{id}`、`POST …/revoke-others`（§7.10）；`features` 含 `webSessions` | 不使用 | `404`，隱藏入口 |
 | 稽核紀錄的篩選與結果 | `GET /admin/audit` 的新參數與 `outcome`、`GET /admin/audit/export`（§7.11）；`features` 含 `auditFilter`。失敗的登入 `deviceId`、`entityId` 是空字串 | 不帶參數時與之前相同，多了 `outcome` 與失敗的紀錄 | 忽略新參數（不會篩選），所以沒有宣告時不要顯示篩選 |
 | 只接受 HTTPS | 主機開啟後（預設關閉），以 `http://` 連線的請求回 `403 https_required`，`GET /info` 除外：提示改用 `https://` 的網址，保留配對與待送的資料 | 顯示主機回的錯誤訊息，資料留在本機 | 不適用 |
-| 管理員的兩步驟驗證 | `features` 含 `totp`（§7.12）。以管理員的配對碼 `POST /pair` 時可能回 `403 totp_required`：再送一次並帶 `totp` 或 `recoveryCode`，配對碼沒有被用掉。`403 totp_invalid`：請使用者重新輸入。`403 reauth_required`（建立管理員配對碼、改成管理員、匯出、顯示個資）：`POST /admin/totp/verify` 之後重送 | 顯示主機的 `message`；先以檢視者配對再由管理員提升 | 不會回這些錯誤碼 |
-| 駕駛人的遮蔽 | 檢視者與其他駕駛的 `driver` 只有 `entityUUID`、`name`、`lastModifiedAt` 與三個空字串欄位（[`authorization.md`](../authorization.md) §4）。App 新增駕駛人欄位時必須當成可能不存在 | 不受影響（`licenseExpiryDate` 原本就不送） | 只移除 `licenseExpiryDate` |
+| 管理員的兩步驟驗證 | `features` 含 `totp`（§7.12）。以管理員的配對碼 `POST /pair` 時可能回 `403 totp_required`：再送一次並帶 `totp` 或 `recoveryCode`，配對碼沒有被用掉。`403 totp_invalid`：請使用者重新輸入。`403 reauth_required`（建立管理員配對碼、改成管理員、匯出、顯示個資）：`POST /admin/totp/verify` 之後重送 | 配對時只顯示錯誤代碼 `totp_required`；先以檢視者配對再由管理員提升 | 不會回這些錯誤碼 |
+| 駕駛人的遮蔽 | 檢視者與其他駕駛的 `driver` 只有 `entityUUID`、`name`、`lastModifiedAt`、`isArchived`、`archivedAt` 與三個空字串欄位（[`authorization.md`](../authorization.md) §4）。App 新增駕駛人欄位時必須當成可能不存在 | 不受影響（`licenseExpiryDate` 原本就不送） | 只移除 `licenseExpiryDate` |
 
 測試夾具（標頭 → 主機記錄的內容）：`app/8.2.0+21; ios/19.1` → `8.2.0+21`、`ios 19.1`、`current`；`app/8.0.0+19; android/16` → `limited`；
 `app/7.4+12` → `unsupported`；沒有標頭、`app/8`、`FleetDispatch 8.2` → `null`、`unknown`。

@@ -52,6 +52,7 @@
 - 驗證碼的計算使用維護中的套件：[`otpauth`](https://github.com/hectorm/otpauth)（Cloudflare、Docker）與 [`spomky-labs/otphp`](https://github.com/Spomky-Labs/otphp)（PHP）；
   已經一起放在 `core/src/vendor/` 與 `php/vendor/`，架設時不需要另外安裝。QR Code 使用 `qrcode-generator`。授權見 [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)。
 - 同一組驗證碼只能用一次；整台主機 15 分鐘內錯 5 次就鎖住，恢復碼仍可使用。
+- 啟用時，其他還沒有完成的登記一併作廢；啟用之後登記新的驗證器一定要先通過第二步。
 - 恢復碼只存 SHA-256。驗證器的密鑰存在主機的資料庫（計算驗證碼需要），任何 API 都不會再回傳；**資料庫的備份含有密鑰**，請和其他備份一樣限制存取。
   懷疑備份外流時，請移除並重新登記驗證器。
 - 密鑰、驗證碼與恢復碼不會寫進稽核紀錄、修改歷史與日誌。
@@ -60,7 +61,8 @@
 
 - 已經配對的舊版 App 照常同步。
 - 不支援驗證碼的 App 要成為管理員時：先用檢視者的配對碼配對，再由管理員在「裝置」改成管理員。
-- 舊版 App 遇到需要再驗證的操作會顯示主機的說明，請改在網頁管理操作。
+  App 8.1 以前以管理員的配對碼配對時，畫面只會顯示錯誤代碼 `totp_required`，不會說明原因；配對碼沒有被用掉。
+- 舊版 App 不能完成需要再驗證的操作（`reauth_required`），請改在網頁管理操作。
 
 ## 8. Passkey 的評估
 

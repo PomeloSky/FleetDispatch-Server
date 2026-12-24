@@ -307,6 +307,11 @@ final class Repo
         return $r === null ? null : self::totp($r);
     }
 
+    public function deletePendingTotp(): void
+    {
+        $this->db->run('DELETE FROM fd_totp WHERE confirmed_at IS NULL');
+    }
+
     public function confirmTotp(string $id, int $step, int $now): bool
     {
         return $this->db->run('UPDATE fd_totp SET confirmed_at = ?, last_step = ?, last_used_at = ? WHERE id = ? AND confirmed_at IS NULL', [$now, $step, $now, $id]) > 0;

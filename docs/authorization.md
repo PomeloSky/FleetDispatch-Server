@@ -80,7 +80,7 @@
 
 ## 4. 欄位層級
 
-- **駕駛人**：檢視者與其他駕駛只收到 `entityUUID`、`name`、`lastModifiedAt`；`licenseNumber`、`phoneNumber`、`notes` 是空字串，
+- **駕駛人**：檢視者與其他駕駛只收到 `entityUUID`、`name`、`lastModifiedAt` 與封存狀態（`isArchived`、`archivedAt`）；`licenseNumber`、`phoneNumber`、`notes` 是空字串，
   其他欄位（包括以後新增、主機還不認得的）一律移除。綁定的駕駛看得到自己那一筆的完整內容。
 - **用車申請**：駕駛不能填 `approvedAt`、`approvedBy`、`rejectionReason`、`resultingTripUUID`，也不能換申請人。
 - **裝置與配對碼**：任何回應都沒有權杖、權杖的雜湊或既有的配對碼。
