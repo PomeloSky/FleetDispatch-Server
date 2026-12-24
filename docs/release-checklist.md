@@ -2,9 +2,9 @@
 
 ## 1. 提交與發布的身分（必須遵守）
 
-- **正式發布只能由擁有者的 GitHub／部署帳號進行**：建立 GitHub Release、建立發行 Tag、部署（Cloudflare、Docker 映像檔）、在正式主機執行資料表遷移、變更正式服務，都必須由擁有者本人執行，或取得擁有者對該次操作的明確授權。不得使用 Claude、Anthropic、其他 AI 或機器人帳號冒充擁有者。
+- **正式發布只能由擁有者的 GitHub／部署帳號進行**：建立 GitHub Release、建立發行 Tag、部署（Cloudflare、Docker 映像檔）、在正式主機執行資料表遷移、變更正式服務，都必須由擁有者本人執行，或取得擁有者對該次操作的明確授權。不得由其他帳號代為發布。
 - **提交的作者與提交者必須是擁有者已授權的 Git 身分**（本 repo 的設定：`PomeloSky <13956433+PomeloSky@users.noreply.github.com>`）。不得自行捏造作者、修改全域 Git 設定或冒用擁有者的 Email。
-- **不加入 `Co-Authored-By: Claude`**（或任何 AI 的共同作者署名）。
+- **提交只有擁有者一位作者**：不加入 `Co-Authored-By` 等其他共同作者的署名。
 - 能讀取到既有的權杖（GitHub、Cloudflare、Docker Hub…）不代表可以發布；不得取得、輸出或記錄擁有者的密碼與權杖。
 - 本 repo 是公開的：不得放入 FleetDispatch App 的原始碼、內部文件、金鑰或上架資料。推送前確認 `git remote -v` 與暫存的內容。
 
