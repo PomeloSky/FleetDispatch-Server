@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { adminSuite, reportSuite } from './admin-suite.mjs';
+import { hostAdminSuite } from './host-admin-suite.mjs';
 import { webSessionSuite } from './web-session-suite.mjs';
 
 const BASE = (process.env.FD_BASE ?? 'http://127.0.0.1:8080').replace(/\/+$/, '');
@@ -597,7 +598,8 @@ test('FleetDispatch Server API v1', async (t) => {
   await t.test('1.2.0 /info：宣告冪等、revision、歷史、網頁登入能力與資料表版本', async () => {
     const info = (await api('GET', 'info')).json;
     for (const f of ['idempotency', 'revision', 'history', 'webSession']) assert.ok(info.features.includes(f), f);
-    assert.equal(info.schemaVersion, 3);
+    assert.equal(info.schemaVersion, 4);
+    for (const f of ['clientInfo', 'health']) assert.ok(info.features.includes(f), f);
   });
 
   await t.test('1.2.0 冪等：同一個事件重送回傳第一次的結果，不重複寫入、不重複稽核與歷史', async () => {
@@ -721,6 +723,8 @@ test('FleetDispatch Server API v1', async (t) => {
   await reportSuite(t, { api, expectError, ev, send, uuid, tokens, base: BASE });
   // 網頁管理以 HttpOnly Cookie 登入（1.2.0）
   await webSessionSuite(t, { api, expectError, tokens, uuid, base: BASE });
+  // 主機管理（1.3.0）
+  await hostAdminSuite(t, { api, base: BASE, expectError, ev, uuid, nowApple, tokens });
 
   await t.test('1.2.0 輸入限制：請求本體最多 511 層、資料內容最多 64 層、範圍欄位最多 200 字；很長的姓名與很多欄位的內容能完整保存', async () => {
     const nest = (n) => '['.repeat(n) + ']'.repeat(n);

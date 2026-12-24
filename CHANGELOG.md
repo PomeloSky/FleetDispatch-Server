@@ -1,5 +1,13 @@
 # 更新紀錄
 
+## 1.3.0（尚未發布）
+
+App 8.0、8.1 照舊運作。資料表版本 3 → 4，第一次請求時自動遷移（只新增欄位與資料表；細節與備份方式見 [`docs/migration.md`](docs/migration.md)）。
+
+- 主機健康（主機設定 › 主機健康）：版本、資料庫、資料量、同步結果、裝置與異常；只有管理員、只讀取。
+- 裝置活動：最近的同步與寫入時間、App 版本與相容性。App 以選填的 `X-FleetDispatch-Client` 標頭回報版本，舊版 App 顯示「未知版本」。
+- 測試：修正稽核個資檢查把隨機 UUID 誤判成電話的偶發失敗；`scripts/test-local.sh` 在本機重現 CI 的五種組合，`scripts/check-ui.sh` 執行網頁管理的瀏覽器實測。
+
 ## 1.2.0（尚未發布）
 
 需要 FleetDispatch App 8.0（build 19）以上。App 8.0 照舊運作（不使用 1.2.0 的新能力）；App 8.1 會使用事件冪等、每筆資料的版本與衝突。與 App 的相容性見 [`docs/protocol.md`](docs/protocol.md) §14。

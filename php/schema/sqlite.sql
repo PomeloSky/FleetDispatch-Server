@@ -20,7 +20,8 @@ CREATE TABLE IF NOT EXISTS fd_devices (
     device_id TEXT PRIMARY KEY, name TEXT NOT NULL, platform TEXT NOT NULL DEFAULT '', role TEXT NOT NULL,
     driver_uuid TEXT, driver_name TEXT, token_hash TEXT, token_expires_at INTEGER,
     paired_at INTEGER NOT NULL, last_seen_at INTEGER, revoked_at INTEGER, identity TEXT,
-    web_session TEXT, session_until INTEGER);
+    web_session TEXT, session_until INTEGER,
+    client_version TEXT, client_os TEXT, last_sync_at INTEGER, last_write_at INTEGER);
 
 CREATE UNIQUE INDEX IF NOT EXISTS fd_devices_token ON fd_devices (token_hash);
 
@@ -31,7 +32,8 @@ CREATE TABLE IF NOT EXISTS fd_pairing_codes (
 
 CREATE TABLE IF NOT EXISTS fd_audit (
     id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, device_id TEXT NOT NULL, device_name TEXT NOT NULL,
-    entity TEXT NOT NULL, entity_id TEXT NOT NULL, operation TEXT NOT NULL, summary TEXT NOT NULL);
+    entity TEXT NOT NULL, entity_id TEXT NOT NULL, operation TEXT NOT NULL, summary TEXT NOT NULL,
+    outcome TEXT NOT NULL DEFAULT 'ok');
 
 CREATE TABLE IF NOT EXISTS fd_locations (
     trip_id TEXT PRIMARY KEY, device_id TEXT NOT NULL, device_name TEXT NOT NULL, plate TEXT,
@@ -61,3 +63,13 @@ CREATE TABLE IF NOT EXISTS fd_processed_events (
     PRIMARY KEY (device_id, event_id));
 
 CREATE INDEX IF NOT EXISTS fd_processed_at ON fd_processed_events (at);
+
+-- 1.3.0（資料表版本 4）：兩步驟驗證的驗證器與恢復碼（只存雜湊）、稽核紀錄的時間索引。既有的主機由程式自動遷移。
+
+CREATE TABLE IF NOT EXISTS fd_totp (
+    id TEXT PRIMARY KEY, label TEXT NOT NULL, secret TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL,
+    confirmed_at INTEGER, last_step INTEGER NOT NULL DEFAULT 0, last_used_at INTEGER);
+
+CREATE TABLE IF NOT EXISTS fd_recovery_codes (code_hash TEXT PRIMARY KEY, created_at INTEGER NOT NULL, used_at INTEGER);
+
+CREATE INDEX IF NOT EXISTS fd_audit_at ON fd_audit (at);

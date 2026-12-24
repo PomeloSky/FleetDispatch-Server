@@ -3,26 +3,25 @@
 計畫見 [PLAN.md](PLAN.md)，與 App 的約定見 [CONTRACT.md](CONTRACT.md)。實作 SHA 以 `git log` 為準；這裡記每一項的現況與證據。
 
 - 分支：`feat/server-1.3`，基底 `origin/main` 2fed481（1.2.0）。`origin/feat/server-management-next` 0578b06 已由 PR #1 合併，沒有遺漏的變更。
-- 額度：工作階段讀不到剩餘額度（額度不可見），採小批次、每批提交與推送。
 
 ## 1.3
 
 | ID | 狀態 | 說明 |
 | --- | --- | --- |
 | P0-09 | PASS | 見下方「P0-09」 |
-| E01 | TODO | |
-| E02 | TODO | |
+| E01 | PASS | `GET /admin/health`、主機設定 › 主機健康。實作 `core/src/host-admin.ts`、`php/src/HostAdmin.php`、`web/admin.js`；測試 `conformance/host-admin-suite.mjs`、`scripts/check-admin-host.mjs`。待獨立審查 |
+| E02 | PASS | 選填標頭 `X-FleetDispatch-Client`、裝置的同步與寫入時間、相容性；沒有回報的舊版 App 明示「未知版本」。實作 `core/src/client-info.ts`、`php/src/ClientInfo.php`。待獨立審查；App 尚未送出這個標頭（App 側的工作） |
 | E04 | TODO | |
 | E05 | TODO | 主機已有解除配對；缺網頁工作階段的專用清單與「登出其他」 |
 | E06 | TODO | 主機已有分頁；缺篩選、結果與匯出 |
 | E09 | TODO | 已有自動遷移與遷移前備份；缺預檢，資料庫版本比程式新時也沒有拒絕 |
 | E11 | TODO | |
 
-**下一步**：資料表版本 4 與 E01（主機健康頁）。
+**下一步**：E05（網頁工作階段）與 E06（操作稽核的篩選、結果與匯出）。測試指令：`scripts/test-local.sh quick`、`scripts/check-ui.sh`。
 
 ## 環境
 
-Node 24.24.0、npm ci（package-lock.json）、Docker 29.10.2；PHP 8.4.29 與 8.1.34（官方映像檔加 pdo_mysql）、MariaDB 10.6、MySQL 8.0、Wrangler 4.151.1 本機 D1。
+Node 24.24.0、npm ci（package-lock.json）、Docker 29.10.2、Playwright 1.63.0（官方映像檔）；PHP 8.4.29 與 8.1.34（官方映像檔加 pdo_mysql）、MariaDB 10.6、MySQL 8.0、Wrangler 4.151.1 本機 D1。
 
 ## P0-09：PHP 8.4＋SQLite 的偶發失敗
 
@@ -41,6 +40,21 @@ Node 24.24.0、npm ci（package-lock.json）、Docker 29.10.2；PHP 8.4.29 與 8
 | 日期 | 範圍 | 結果 |
 | --- | --- | --- |
 | 2026-12-24 | 基準 2fed481，`scripts/test-local.sh` 五種組合 | node 63、cloudflare 59、php-sqlite 72、php-mysql 8.4／MariaDB 10.6 69、php-mysql 8.1／MySQL 8.0 69，全部通過、0 失敗 |
+
+| 2026-12-25 | 資料表版本 4、E01、E02（Node 24.24.0） | node 67、cloudflare 61、php-sqlite 76、php-mysql 8.4／MariaDB 10.6 73、php-mysql 8.1／MySQL 8.0 73，0 失敗；瀏覽器 check-admin-ui 53 項、check-admin-host 11 項通過 |
+
+基準與 P0-09 的本機測試是以 Node 22.24.0 執行主機與測試程式（之後 `scripts/test-local.sh` 會檢查，低於 24 就停止）；同一份程式在 Actions 51620637212 以 Node 24 跑過，五種組合全部通過。
+
+略過的項目是「只在另一種部署執行」的變體（例如 PHP 組合略過 Node 的升級測試），各自在對應的組合執行。
+
+## 資料表版本 4 的遷移
+
+| 情境 | Docker／Node | PHP＋SQLite | MariaDB 10.6 | MySQL 8.0 | Cloudflare D1 |
+| --- | --- | --- | --- | --- | --- |
+| 空的資料庫 | PASS | PASS | PASS | PASS | PASS |
+| 1.2.0 → 1.3.0（資料、登入、稽核、歷史不變） | PASS | PASS | PASS | PASS | NOT RUN |
+| 升級中斷後重新啟動、再次啟動 | PASS | PASS | PASS | PASS | NOT RUN |
+| 1.1.0 → 1.3.0（跳版） | PASS | PASS | NOT RUN | NOT RUN | NOT RUN |
 
 ## 審查紀錄
 

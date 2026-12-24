@@ -11,7 +11,7 @@ namespace FleetDispatch;
 final class Repo
 {
     private const RECORD_COLUMNS = 'entity, id, seq, modified_at, deleted, payload, driver_uuid, driver_name, requester_device, vehicle_plate, created_by, revision';
-    private const DEVICE_COLUMNS = 'device_id, name, platform, role, driver_uuid, driver_name, token_hash, token_expires_at, paired_at, last_seen_at, revoked_at, identity, web_session, session_until';
+    private const DEVICE_COLUMNS = 'device_id, name, platform, role, driver_uuid, driver_name, token_hash, token_expires_at, paired_at, last_seen_at, revoked_at, identity, web_session, session_until, client_version, client_os, last_sync_at, last_write_at';
     /** 可以使用的管理員（參數：現在的時間）。 */
     private const USABLE_ADMIN = "role = 'admin' AND revoked_at IS NULL AND token_hash IS NOT NULL AND token_expires_at > ?";
     private const CODE_COLUMNS = 'id, code_hash, role, driver_uuid, driver_name, label, created_by, created_at, expires_at, used_at';
@@ -75,6 +75,10 @@ final class Repo
             'identity' => self::nstr($r['identity']),
             'web_session' => self::nstr($r['web_session']),
             'session_until' => self::nint($r['session_until']),
+            'client_version' => self::nstr($r['client_version']),
+            'client_os' => self::nstr($r['client_os']),
+            'last_sync_at' => self::nint($r['last_sync_at']),
+            'last_write_at' => self::nint($r['last_write_at']),
         ];
     }
 
@@ -116,6 +120,30 @@ final class Repo
     public function touchDevice(string $id, int $now, int $expiresAt): void
     {
         $this->db->run('UPDATE fd_devices SET last_seen_at = ?, token_expires_at = ? WHERE device_id = ?', [$now, $expiresAt, $id]);
+    }
+
+    /**
+     * 裝置活動（1.3.0）：App 版本與系統（client）、最近的同步與寫入時間（syncAt、writeAt）。只更新有給的欄位。
+     *
+     * @param array{client?: array{version: string, os: string|null}|null, syncAt?: int, writeAt?: int} $a
+     */
+    public function recordActivity(string $id, array $a): void
+    {
+        $sets = [];
+        $params = [];
+        if (array_key_exists('client', $a)) {
+            array_push($sets, 'client_version = ?', 'client_os = ?');
+            array_push($params, $a['client']['version'] ?? null, $a['client']['os'] ?? null);
+        }
+        foreach (['syncAt' => 'last_sync_at', 'writeAt' => 'last_write_at'] as $key => $column) {
+            if (isset($a[$key])) {
+                $sets[] = $column . ' = ?';
+                $params[] = $a[$key];
+            }
+        }
+        if ($sets !== []) {
+            $this->db->run('UPDATE fd_devices SET ' . implode(', ', $sets) . ' WHERE device_id = ?', [...$params, $id]);
+        }
     }
 
     /**
@@ -585,6 +613,74 @@ final class Repo
     {
         $rows = $this->db->all('SELECT ' . self::RECORD_COLUMNS . ' FROM fd_records WHERE seq > ? ORDER BY seq LIMIT ?', [$seq, $limit]);
         return array_map(static fn (array $r): array => self::record($r, false), $rows);
+    }
+
+    // ───────── 主機健康（1.3.0；只讀取） ─────────
+
+    /** @return array<string, array{live: int, deleted: int}> 每一種資料的有效筆數與墓碑數 */
+    public function recordCounts(): array
+    {
+        $out = [];
+        foreach ($this->db->all('SELECT entity, deleted, COUNT(*) AS n FROM fd_records GROUP BY entity, deleted') as $r) {
+            $e = (string) $r['entity'];
+            $out[$e] ??= ['live' => 0, 'deleted' => 0];
+            $out[$e][(int) $r['deleted'] === 1 ? 'deleted' : 'live'] = (int) $r['n'];
+        }
+        return $out;
+    }
+
+    /** @param 'fd_record_history'|'fd_audit'|'fd_processed_events'|'fd_locations' $table */
+    public function count(string $table): int
+    {
+        return (int) $this->db->value("SELECT COUNT(*) FROM {$table}");
+    }
+
+    /** 最近一次資料寫入的時間（毫秒）；沒有資料時 null。 */
+    public function lastRecordWrite(): ?int
+    {
+        return self::nint($this->db->value('SELECT updated_at FROM fd_records ORDER BY seq DESC LIMIT 1'));
+    }
+
+    /** @return array<string, int> 某個時間之後 App 事件的處理結果各有幾筆 */
+    public function appOutcomesSince(int $since): array
+    {
+        $out = [];
+        foreach ($this->db->all("SELECT outcome, COUNT(*) AS n FROM fd_record_history WHERE at > ? AND source = 'app' GROUP BY outcome", [$since]) as $r) {
+            $out[(string) $r['outcome']] = (int) $r['n'];
+        }
+        return $out;
+    }
+
+    /** 登入與配對失敗的次數（所有來源；嘗試紀錄只保留 24 小時）。 */
+    public function failuresSince(int $since): int
+    {
+        return (int) $this->db->value('SELECT COUNT(*) FROM fd_attempts WHERE at > ?', [$since]);
+    }
+
+    /** 內容不是合法 JSON 的有效資料（正常情況是 0）。 */
+    public function corruptRecords(): int
+    {
+        return (int) $this->db->value('SELECT COUNT(*) FROM fd_records WHERE deleted = 0 AND (payload IS NULL OR json_valid(payload) = 0)');
+    }
+
+    /**
+     * 車牌找不到有效車輛的車趟、保養、工單、巡檢。
+     *
+     * @param list<string> $entities
+     */
+    public function orphanRecords(array $entities): int
+    {
+        $marks = implode(', ', array_fill(0, count($entities), '?'));
+        return (int) $this->db->value(
+            "SELECT COUNT(*) FROM fd_records r WHERE r.deleted = 0 AND r.entity IN ({$marks}) AND r.vehicle_plate IS NOT NULL AND r.vehicle_plate != ''
+               AND NOT EXISTS (SELECT 1 FROM fd_records v WHERE v.entity = 'vehicle' AND v.deleted = 0 AND v.vehicle_plate = r.vehicle_plate)",
+            $entities,
+        );
+    }
+
+    public function metaValue(string $key): ?string
+    {
+        return self::nstr($this->db->value('SELECT v FROM fd_meta WHERE k = ?', [$key]));
     }
 
     // ───────── 稽核紀錄 ─────────
