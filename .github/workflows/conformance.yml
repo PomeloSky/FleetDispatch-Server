@@ -21,6 +21,8 @@ jobs:
       - run: npm run typecheck
       - name: 網頁的產生檔案與原始檔一致
         run: npm run check:web
+      - name: 三種實作的端點與角色、文件與測試清單一致
+        run: node --test conformance/routes.test.mjs
       - name: 啟動主機
         run: |
           FD_DATA_DIR="$RUNNER_TEMP/data" FD_SETUP_TOKEN=ci-setup-token-0123456789 FD_ADMIN_PATH=/console-ci FD_PORT=8080 FD_HOST=127.0.0.1 node docker/src/server.ts > "$RUNNER_TEMP/server.log" 2>&1 &

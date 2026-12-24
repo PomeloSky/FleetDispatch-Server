@@ -29,7 +29,7 @@ export const isUsable = (d: DeviceRow, now: number): boolean =>
 /** `GET /admin/health`（只讀取，不改資料） */
 export async function health(repo: Repo, config: ServerConfig) {
   const now = nowMs();
-  const [db, schemaVersion, createdAt, counts, history, audit, processed, locations, cursor, lastWriteAt, outcomes, failures, corrupt, orphans, devices] = [
+  const [db, schemaVersion, createdAt, counts, history, audit, processed, locations, cursor, lastWriteAt, outcomes, failures, denied, corrupt, orphans, devices] = [
     await repo.db.describe(),
     await repo.schemaVersion(),
     await repo.metaValue('createdAt'),
@@ -42,6 +42,7 @@ export async function health(repo: Repo, config: ServerConfig) {
     await repo.lastRecordWrite(),
     await repo.appOutcomesSince(now - DAY),
     await repo.failuresSince(now - DAY),
+    await repo.countAudit('denied', now - DAY),
     await repo.corruptRecords(),
     await repo.orphanRecords(VEHICLE_CHILDREN),
     await repo.listDevices(),
@@ -67,6 +68,7 @@ export async function health(repo: Repo, config: ServerConfig) {
   add('admin-expiring', 'warning', admins.length > 0 && admins.every((d) => Number(d.token_expires_at) - now < ADMIN_EXPIRY_MS) ? admins.length : 0);
   add('unsupported-clients', 'warning', byCompat('unsupported'));
   add('failed-logins', 'warning', failures >= 10 ? failures : 0);
+  add('denied-requests', 'info', denied);
   add('conflicts', 'info', last24h.conflict);
   add('rejected-events', 'info', last24h.rejected);
   add('orphan-records', 'info', orphans);
@@ -83,7 +85,7 @@ export async function health(repo: Repo, config: ServerConfig) {
       records: ENTITIES.map((entity) => ({ entity, live: counts.get(entity)?.live ?? 0, deleted: counts.get(entity)?.deleted ?? 0 })),
       history, audit, processedEvents: processed, locations, databaseBytes: db.bytes, cursor,
     },
-    sync: { lastWriteAt: nullable(lastWriteAt), lastSyncAt, last24h, failedLogins24h: failures },
+    sync: { lastWriteAt: nullable(lastWriteAt), lastSyncAt, last24h, failedLogins24h: failures, denied24h: denied },
     devices: {
       active: active.length, admins: admins.length, stale: stale.length, web: byCompat('web'), current: byCompat('current'),
       limited: byCompat('limited'), unsupported: byCompat('unsupported'), unknown: byCompat('unknown'),
@@ -117,15 +119,16 @@ export async function webSessions(repo: Repo, s: Session) {
 }
 
 /** `DELETE /admin/web-sessions/{id}`：只接受網頁登入（App 的配對回 404）；自己這一個請用登出。 */
-export async function revokeWebSession(repo: Repo, s: Session, rawId: string): Promise<DeviceRow> {
+export async function revokeWebSession(repo: Repo, s: Session, rawId: string): Promise<{ device: DeviceRow; codes: number }> {
   const id = normalizeUuid(rawId);
   if (!id) throw badRequest('工作階段 ID 必須是 UUID');
   const now = nowMs();
   const d = await repo.deviceById(id);
   if (!d || !isWebSession(d) || !isUsable(d, now)) throw new ApiError(404, 'not_found', '找不到這個網頁登入（可能已經登出或過期）');
   if (id === s.deviceId) throw new ApiError(409, 'current_session', '這是目前使用的登入，請改用登出');
-  if (!(await repo.revokeDevice(id, now))) throw new ApiError(409, 'last_admin', '最後一位可以使用的管理員不能解除配對');
-  return d;
+  const codes = await repo.revokeByAdmin(id, now);
+  if (codes === null) throw new ApiError(409, 'last_admin', '最後一位可以使用的管理員不能解除配對');
+  return { device: d, codes };
 }
 
 // ───────── 操作稽核（1.3.0，docs/protocol.md §7.11） ─────────
@@ -176,7 +179,7 @@ export const auditJson = (r: AuditRow) => ({
 /** 匯出的摘要只列這些欄位（其他欄位可能含行程、備註、位置等內容，不寫進匯出檔）。 */
 const DIGEST_KEYS = [
   'plateNumber', 'vehiclePlateNumber', 'name', 'title', 'itemName', 'partNumber', 'status', 'isCompleted', 'role', 'platform', 'via', 'remember',
-  'label', 'method', 'reason', 'count', 'from', 'to',
+  'label', 'method', 'route', 'reason', 'count', 'codes', 'from', 'to',
 ];
 
 export function auditDigest(summary: string): string {

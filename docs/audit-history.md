@@ -64,7 +64,10 @@
 | --- | --- | --- | --- |
 | `device` | `web-revoke` | 被撤銷的網頁登入 | `name`、`role` |
 | `device` | `web-revoke-all` | 執行的裝置 | `count` |
+| `device` | `denied` | 送出請求的裝置 | `route`（端點的樣式）、`reason`（`role`、`scope`、`csrf`）；結果是 `failed` |
 | `audit` | `export` | （空） | `count`、`filter`（匯出的條件） |
+
+撤銷裝置、撤銷網頁登入或降級管理員時，一併刪除的配對碼數量記在 `codes`（沒有時不寫）。
 
 每一筆都有結果（`outcome`）：`ok` 或 `failed`。失敗的登入與配對、被「最後一位管理員」擋下的操作記為 `failed`，摘要是 `{"reason"}`；不記輸入的碼與來源 IP，
 登入與配對失敗每小時約記 20 筆（[`protocol.md`](protocol.md) §7.11）。1.2.0 以前的紀錄都是 `ok`（當時不記失敗）。查詢可以依操作者、時間、動作與結果篩選，並匯出 CSV。

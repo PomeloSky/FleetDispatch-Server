@@ -205,7 +205,8 @@ App 可以在每個請求帶 `X-FleetDispatch-Client: app/<版本>[+<build>][; <
   - `driver`：綁定的那一位完整，其他人遮蔽。
   - 其他種類：全部。
 
-**遮蔽**駕駛人：`licenseNumber`、`phoneNumber`、`notes` 改為空字串，移除 `licenseExpiryDate`，其他欄位不變。
+**遮蔽**駕駛人：只保留 `entityUUID`、`name`、`lastModifiedAt`，`licenseNumber`、`phoneNumber`、`notes` 改為空字串，其他欄位（包括 `licenseExpiryDate` 與主機不認得的）移除（1.3.0；之前只移除 `licenseExpiryDate`）。
+每一個端點與欄位的規則整理在 [`authorization.md`](authorization.md)。
 
 ## 6. 讀取：全量與增量
 
@@ -449,7 +450,7 @@ App 的資料格式中，巡檢、工單與車趟之間沒有直接的關聯欄�
               "schemaVersion": 4, "expectedSchemaVersion": 4, "createdAt": 1793000000000, "historyRetentionDays": 0 },
   "data": { "records": [ { "entity": "trip", "live": 120, "deleted": 3 } ], "history": 812, "audit": 640, "processedEvents": 88,
             "locations": 1, "databaseBytes": 1048576, "cursor": 1234 },
-  "sync": { "lastWriteAt": 1793615000000, "lastSyncAt": 1793615900000, "failedLogins24h": 0,
+  "sync": { "lastWriteAt": 1793615000000, "lastSyncAt": 1793615900000, "failedLogins24h": 0, "denied24h": 0,
             "last24h": { "applied": 40, "rejected": 0, "conflict": 1, "ignored": 2 } },
   "devices": { "active": 6, "admins": 2, "stale": 0, "web": 1, "current": 4, "limited": 0, "unsupported": 0, "unknown": 1 },
   "issues": [ { "code": "conflicts", "severity": "info", "count": 1 } ]
@@ -459,7 +460,7 @@ App 的資料格式中，巡檢、工單與車趟之間沒有直接的關聯欄�
 - `databaseBytes`：無法取得時 `null`。`last24h` 是 App 事件的處理結果。`devices` 只算有效的裝置，後五項相加等於 `active`；`stale` 是超過 14 天沒有連線。
 - `issues` 只列有的項目，`severity` 是 `error`、`warning`、`info`：`schema-mismatch`、`corrupt-records`（內容不是合法 JSON 的有效資料）；
   `no-app-admin`（只有網頁是管理員）、`admin-expiring`（所有管理員的登入都在 3 天內到期）、`unsupported-clients`、`failed-logins`（24 小時內 10 次以上）；
-  `conflicts`、`rejected-events`、`orphan-records`（車牌找不到車輛的紀錄）、`stale-devices`。用戶端遇到不認得的 `code` 時照 `severity` 顯示。
+  `denied-requests`（已配對的裝置權限不足的請求，[`authorization.md`](authorization.md) §6）、`conflicts`、`rejected-events`、`orphan-records`（車牌找不到車輛的紀錄）、`stale-devices`。用戶端遇到不認得的 `code` 時照 `severity` 顯示。
 
 ### 7.10 網頁工作階段（1.3.0）
 
@@ -469,7 +470,8 @@ App 的資料格式中，巡檢、工單與車趟之間沒有直接的關聯欄�
   最近使用的在前。`kind`：`remember`、`session`（§13.1）、`legacy`（1.1 存在瀏覽器的權杖，`sessionUntil` 是 `null`）；`current`：就是送出這個請求的登入（以 App 查詢時都是 `false`）。
 - `DELETE /admin/web-sessions/{deviceId}` → `204`，那個瀏覽器的下一個請求就是 `401`。不是有效的網頁登入（App 的配對、已登出、不存在）回 `404`；
   自己這一個回 `409 current_session`（請用 `POST /unpair` 登出）。
-- `POST /admin/web-sessions/revoke-others`（沒有本體）→ `{ "revoked": 2 }`：撤銷自己以外的全部網頁登入；以 App 管理員呼叫時是全部。
+- `POST /admin/web-sessions/revoke-others`（沒有本體）→ `{ "revoked": 2, "codes": 0 }`：撤銷自己以外的全部網頁登入；以 App 管理員呼叫時是全部。
+  `codes` 是一併刪除的、這些登入建立而還沒有使用的配對碼（[`authorization.md`](authorization.md) §5；撤銷單一登入與裝置也相同）。
   與「呼叫者仍是可以使用的管理員」的檢查是同一個不可分割的操作。
 
 ### 7.11 操作稽核的篩選與匯出（1.3.0）

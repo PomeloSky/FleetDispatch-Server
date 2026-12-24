@@ -226,7 +226,7 @@ export async function hostAdminSuite(t, h) {
     expectError(await api('POST', 'pair', { body: { code: 'WRNG-PAIR', deviceId: uuid(), deviceName: '猜測的裝置' } }), 401, 'invalid_code');
     const me = (await api('GET', 'session', { token: admin })).json.deviceId;
     expectError(await api('PATCH', `admin/devices/${me}`, { token: admin, body: { role: 'viewer' } }), 409, 'last_admin');
-    const failed = await get(`outcome=failed&from=${start}&limit=50`);
+    const failed = await get(`outcome=failed&from=${start}&limit=500`);
     assert.deepEqual(failed.entries.map((e) => [e.entity, e.operation, e.deviceName === '' ? '' : e.deviceName, JSON.parse(e.summary).reason]).slice(0, 3), [
       ['device', 'update', failed.entries[0].deviceName, 'last_admin'], ['device', 'pair', '猜測的裝置', 'invalid_code'], ['device', 'web-login', '=HYPERLINK("x")', 'invalid_code']]);
     assert.ok(failed.entries.every((e) => e.outcome === 'failed'));
@@ -280,6 +280,6 @@ export async function hostAdminSuite(t, h) {
     for (const secret of [admin, tokens.driver, '總公司', '送貨', '新竹', '0912-', 'A123456789', 'codeId']) assert.ok(!csv.includes(secret), secret);
     // 篩選後匯出
     const part = await (await fetch(`${base}/api/v1/admin/audit/export?outcome=failed&from=${start}`, { headers: { Authorization: `Bearer ${admin}` } })).text();
-    assert.equal(part.trimEnd().split('\r\n').length - 1, failed.entries.length);
+    assert.equal(part.trimEnd().split('\r\n').length - 1, (await get(`outcome=failed&from=${start}&limit=500`)).entries.length);
   });
 }

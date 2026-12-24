@@ -534,37 +534,59 @@ export class Repo {
    */
   private static readonly OTHER_ADMIN = `(SELECT COUNT(*) FROM fd_devices WHERE ${Repo.USABLE_ADMIN} AND device_id != ?) > 0`;
 
-  /** 解除配對；沒有其他可以使用的管理員時不解除管理員（回傳 false）。 */
+  /** 刪除還可以使用的配對碼（參數：現在的時間；後面接建立者的條件）。 */
+  private static readonly DROP_CODES = `DELETE FROM fd_pairing_codes WHERE used_at IS NULL AND expires_at > ? AND created_by`;
+
+  /** 裝置自行解除配對（登出）；沒有其他可以使用的管理員時不解除管理員（回傳 false）。它建立的配對碼照常有效。 */
   async revokeDevice(id: string, now: number): Promise<boolean> {
-    const r = await this.db.run(
-      `UPDATE fd_devices SET revoked_at = ?, token_hash = NULL WHERE device_id = ? AND revoked_at IS NULL AND (role != 'admin' OR ${Repo.OTHER_ADMIN})`,
-      [now, id, now, id],
-    );
+    const r = await this.db.run(Repo.REVOKE, [now, id, now, id]);
     return r.changes > 0;
+  }
+
+  private static readonly REVOKE =
+    `UPDATE fd_devices SET revoked_at = ?, token_hash = NULL WHERE device_id = ? AND revoked_at IS NULL AND (role != 'admin' OR ${Repo.OTHER_ADMIN})`;
+
+  /**
+   * 管理員撤銷另一台裝置（1.3.0）：同一個交易刪除它建立、還沒有使用的配對碼。
+   * 沒有撤銷（最後一位管理員、已經撤銷）時回傳 null，否則回傳刪除的配對碼數量。
+   */
+  async revokeByAdmin(id: string, now: number): Promise<number | null> {
+    const [revoked, codes] = await this.db.batch([
+      { sql: Repo.REVOKE, params: [now, id, now, id] },
+      { sql: `${Repo.DROP_CODES} = ? AND EXISTS (SELECT 1 FROM fd_devices WHERE device_id = ? AND revoked_at IS NOT NULL)`, params: [now, id, id] },
+    ]);
+    return revoked.changes > 0 ? codes.changes : null;
   }
 
   /**
    * 撤銷其他的網頁登入（1.3.0，`platform` 是 `web`；App 的配對不受影響）：同一句 SQL 確認呼叫者仍是可以使用的管理員，
-   * 撤銷後至少留下呼叫者這一位。回傳撤銷的數量。
+   * 撤銷後至少留下呼叫者這一位。同一個交易刪除這些登入建立、還沒有使用的配對碼。回傳撤銷的登入與刪除的配對碼的數量。
    */
-  async revokeOtherWebSessions(callerId: string, now: number): Promise<number> {
-    const r = await this.db.run(
-      `UPDATE fd_devices SET revoked_at = ?, token_hash = NULL
+  async revokeOtherWebSessions(callerId: string, now: number): Promise<{ revoked: number; codes: number }> {
+    const [r, codes] = await this.db.batch([{ sql: `UPDATE fd_devices SET revoked_at = ?, token_hash = NULL
          WHERE platform = 'web' AND device_id != ? AND revoked_at IS NULL AND token_hash IS NOT NULL AND token_expires_at > ?
            AND EXISTS (SELECT 1 FROM fd_devices c WHERE c.device_id = ? AND c.role = 'admin' AND c.revoked_at IS NULL AND c.token_hash IS NOT NULL AND c.token_expires_at > ?)`,
-      [now, callerId, now, callerId, now],
-    );
-    return r.changes;
+      params: [now, callerId, now, callerId, now],
+    }, {
+      sql: `${Repo.DROP_CODES} IN (SELECT device_id FROM fd_devices WHERE platform = 'web' AND revoked_at = ? AND device_id != ?)`,
+      params: [now, now, callerId],
+    }]);
+    return { revoked: r.changes, codes: codes.changes };
   }
 
-  /** 改角色或綁定；把管理員改成非管理員、而沒有其他可以使用的管理員時不寫入（回傳 false）。 */
-  async updateDevice(id: string, role: Role, binding: DriverBinding | null, now: number): Promise<boolean> {
-    const r = await this.db.run(
-      `UPDATE fd_devices SET role = ?, driver_uuid = ?, driver_name = ? WHERE device_id = ?
+  /**
+   * 改角色或綁定；把管理員改成非管理員、而沒有其他可以使用的管理員時不寫入（回傳 null）。
+   * 不再是管理員時，同一個交易刪除它建立、還沒有使用的配對碼；回傳刪除的數量。
+   */
+  async updateDevice(id: string, role: Role, binding: DriverBinding | null, now: number): Promise<number | null> {
+    const [r, codes] = await this.db.batch([{
+      sql: `UPDATE fd_devices SET role = ?, driver_uuid = ?, driver_name = ? WHERE device_id = ?
          AND (? = 'admin' OR role != 'admin' OR revoked_at IS NOT NULL OR ${Repo.OTHER_ADMIN})`,
-      [role, binding?.driverUuid ?? null, binding?.driverName ?? null, id, role, now, id],
-    );
-    return r.changes > 0;
+      params: [role, binding?.driverUuid ?? null, binding?.driverName ?? null, id, role, now, id],
+    }, {
+      sql: `${Repo.DROP_CODES} = ? AND EXISTS (SELECT 1 FROM fd_devices WHERE device_id = ? AND role != 'admin')`, params: [now, id, id],
+    }]);
+    return r.changes > 0 ? codes.changes : null;
   }
 
   /**
@@ -1069,6 +1091,14 @@ export class Repo {
       `INSERT INTO fd_audit (at, device_id, device_name, entity, entity_id, operation, summary, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       [row.at, row.device_id, row.device_name, row.entity, row.entity_id, row.operation, row.summary, row.outcome ?? 'ok'],
     );
+  }
+
+  /** 某個時間之後某種操作的筆數（可以限定裝置）。 */
+  async countAudit(operation: string, since: number, deviceId: string | null = null): Promise<number> {
+    const row = await this.db.first<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM fd_audit WHERE at > ? AND operation = ?${deviceId === null ? '' : ' AND device_id = ?'}`,
+      deviceId === null ? [since, operation] : [since, operation, deviceId]);
+    return Number(row?.n ?? 0);
   }
 
   /** 新的在前；`before` 是上一頁最後一筆的 id。 */

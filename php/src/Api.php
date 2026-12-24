@@ -29,44 +29,50 @@ final class Api
     /** 可能超出浮點數範圍的數字（指數三位數以上，或三百位以上的數字）；只是預先篩選，符合時才解碼確認。 */
     private const OUT_OF_RANGE_NUMBER = '/[eE]\+?[0-9]{3}|[0-9]{300}/';
 
-    /** 各路徑允許的方法（`*` 是一段任意值）。 */
+    /** 被拒絕的請求的稽核紀錄每台裝置每小時最多幾筆。 */
+    private const MAX_DENIED_AUDIT = 20;
+
+    /**
+     * 各路徑允許的方法與角色（`*` 是一段任意值；docs/authorization.md）：public 不需要登入、any 任何已配對的裝置、writer 管理員與駕駛、
+     * admin 只有管理員。角色在進入端點之前統一檢查；沒有列在這裡的路徑一律 404、沒有列出的方法一律 405。
+     */
     private const ROUTES = [
-        ['info', ['GET']],
-        ['pair', ['POST']],
+        ['info', ['GET' => 'public']],
+        ['pair', ['POST' => 'public']],
         // 1.2.0：網頁管理以 HttpOnly Cookie 登入（docs/protocol.md §13.1）
-        ['web/login', ['POST']],
-        ['web/upgrade', ['POST']],
-        ['session', ['GET']],
-        ['unpair', ['POST']],
-        ['snapshot', ['GET']],
-        ['changes', ['GET']],
-        ['events', ['POST']],
-        ['locations', ['GET', 'POST']],
-        ['admin/devices', ['GET']],
-        ['admin/devices/*', ['PATCH', 'DELETE']],
-        ['admin/pairing-codes', ['GET', 'POST']],
-        ['admin/pairing-codes/*', ['DELETE']],
-        ['admin/server', ['PATCH']],
-        ['admin/audit', ['GET']],
-        ['admin/history', ['GET']],
+        ['web/login', ['POST' => 'public']],
+        ['web/upgrade', ['POST' => 'public']],
+        ['session', ['GET' => 'any']],
+        ['unpair', ['POST' => 'any']],
+        ['snapshot', ['GET' => 'any']],
+        ['changes', ['GET' => 'any']],
+        ['events', ['POST' => 'any']],
+        ['locations', ['GET' => 'any', 'POST' => 'writer']],
+        ['admin/devices', ['GET' => 'admin']],
+        ['admin/devices/*', ['PATCH' => 'admin', 'DELETE' => 'admin']],
+        ['admin/pairing-codes', ['GET' => 'admin', 'POST' => 'admin']],
+        ['admin/pairing-codes/*', ['DELETE' => 'admin']],
+        ['admin/server', ['PATCH' => 'admin']],
+        ['admin/audit', ['GET' => 'admin']],
+        ['admin/history', ['GET' => 'admin']],
         // 1.2.0：網頁管理的資料查詢與受控修改（docs/protocol.md §7.2–7.6）
-        ['admin/schema', ['GET']],
-        ['admin/records', ['GET']],
-        ['admin/records/*/*', ['GET', 'PATCH']],
-        ['admin/records/*/*/impact', ['GET']],
-        ['admin/records/*/*/delete', ['POST']],
-        ['admin/requests/*/approve', ['POST']],
-        ['admin/requests/*/reject', ['POST']],
+        ['admin/schema', ['GET' => 'admin']],
+        ['admin/records', ['GET' => 'admin']],
+        ['admin/records/*/*', ['GET' => 'admin', 'PATCH' => 'admin']],
+        ['admin/records/*/*/impact', ['GET' => 'admin']],
+        ['admin/records/*/*/delete', ['POST' => 'admin']],
+        ['admin/requests/*/approve', ['POST' => 'admin']],
+        ['admin/requests/*/reject', ['POST' => 'admin']],
         // 1.2.0：報表（docs/reports.md）
-        ['admin/reports/summary', ['GET']],
-        ['admin/reports/export', ['GET']],
+        ['admin/reports/summary', ['GET' => 'admin']],
+        ['admin/reports/export', ['GET' => 'admin']],
         // 1.3.0：主機健康（docs/protocol.md §7.9）
-        ['admin/health', ['GET']],
+        ['admin/health', ['GET' => 'admin']],
         // 1.3.0：網頁工作階段（§7.10）、稽核紀錄的匯出（§7.11）
-        ['admin/web-sessions', ['GET']],
-        ['admin/web-sessions/revoke-others', ['POST']],
-        ['admin/web-sessions/*', ['DELETE']],
-        ['admin/audit/export', ['GET']],
+        ['admin/web-sessions', ['GET' => 'admin']],
+        ['admin/web-sessions/revoke-others', ['POST' => 'admin']],
+        ['admin/web-sessions/*', ['DELETE' => 'admin']],
+        ['admin/audit/export', ['GET' => 'admin']],
     ];
 
     /** 已處理事件的保留期間（毫秒）。 */
@@ -100,7 +106,7 @@ final class Api
 
     /**
      * @param list<string> $seg
-     * @return array{0: string, 1: list<string>}|null
+     * @return array{0: string, 1: array<string, string>}|null
      */
     private static function matchRoute(array $seg): ?array
     {
@@ -132,7 +138,8 @@ final class Api
             throw new ApiError(404, 'not_found', '找不到這個端點');
         }
         [$pattern, $methods] = $route;
-        if (!in_array($m, $methods, true)) {
+        $access = $methods[$m] ?? null;
+        if ($access === null) {
             throw new ApiError(405, 'method_not_allowed', '不支援這個方法');
         }
         $is = static fn (string $method, string $p): bool => $m === $method && $pattern === $p;
@@ -153,8 +160,12 @@ final class Api
         }
 
         // 以下需要權杖（App：Authorization 標頭；網頁管理：登入 Cookie）。
-        $s = $this->authenticate();
+        $s = $this->authenticate($pattern);
         $this->trackActivity($s, $pattern);
+        if (($access === 'admin' && $s->role !== 'admin') || ($access === 'writer' && $s->role === 'viewer')) {
+            $this->auditDenied($s->deviceId, $s->deviceName, "$m $pattern", 'role');
+            throw new ApiError(403, 'forbidden', $access === 'admin' ? '只有管理員可以使用' : '檢視者不能使用');
+        }
 
         if ($is('GET', 'session')) {
             return Response::json($this->sessionJson($s));
@@ -179,9 +190,6 @@ final class Api
         }
 
         if ($seg[0] === 'admin') {
-            if ($s->role !== 'admin') {
-                throw new ApiError(403, 'forbidden', '只有管理員可以使用');
-            }
             if ($is('GET', 'admin/devices')) {
                 return Response::json(['devices' => array_map(static fn (array $d): array => self::deviceJson($d), $this->repo->listDevices())]);
             }
@@ -218,8 +226,9 @@ final class Api
             }
             if ($is('DELETE', 'admin/web-sessions/*')) {
                 $this->db->transaction(function () use ($s, $seg): void {
-                    $d = HostAdmin::revokeWebSession($this->repo, $s, $seg[2]);
-                    $this->auditOp($s->deviceId, $s->deviceName, 'device', $d['device_id'], 'web-revoke', ['name' => $d['name'], 'role' => $d['role']]);
+                    ['device' => $d, 'codes' => $codes] = HostAdmin::revokeWebSession($this->repo, $s, $seg[2]);
+                    $this->auditOp($s->deviceId, $s->deviceName, 'device', $d['device_id'], 'web-revoke',
+                        ['name' => $d['name'], 'role' => $d['role']] + self::codesNote($codes));
                 });
                 return Response::noContent();
             }
@@ -472,6 +481,28 @@ final class Api
     }
 
     /**
+     * 被拒絕的請求的稽核（1.3.0）：已配對的裝置使用角色不允許的端點（role）、回報範圍外的車趟（scope）、網頁的來源驗證失敗（csrf）。
+     * 只記端點的樣式與原因，不記請求的內容；每台裝置每小時最多記 MAX_DENIED_AUDIT 筆。逐筆事件的拒絕在修改前後歷史。
+     */
+    private function auditDenied(string $deviceId, string $deviceName, string $route, string $reason): void
+    {
+        if ($this->repo->countAudit('denied', Util::nowMs() - 3600 * 1000, $deviceId) >= self::MAX_DENIED_AUDIT) {
+            return;
+        }
+        $this->auditOp($deviceId, $deviceName, 'device', $deviceId, 'denied', ['route' => $route, 'reason' => $reason], 'failed');
+    }
+
+    /**
+     * 撤銷時一併刪除的配對碼數量（稽核摘要；沒有時不寫）。
+     *
+     * @return array{codes?: int}
+     */
+    private static function codesNote(int $codes): array
+    {
+        return $codes > 0 ? ['codes' => $codes] : [];
+    }
+
+    /**
      * 執行配對碼的檢查；失敗時留下稽核紀錄再回報原本的錯誤。
      *
      * @return array{role: string, binding: array{driverUuid: string, driverName: string}|null, codeHash: string|null, codeId: string|null}
@@ -488,18 +519,20 @@ final class Api
         }
     }
 
-    /** @return array{revoked: int} */
+    /** @return array{revoked: int, codes: int} */
     private function revokeOtherWebSessions(Session $s): array
     {
         return $this->db->transaction(function () use ($s): array {
             $now = Util::nowMs();
             $me = $this->repo->deviceById($s->deviceId);
             // 撤銷後至少留下呼叫者這一位管理員
-            $revoked = $me !== null && $me['role'] === 'admin' && self::hasLiveToken($me, $now) ? $this->repo->revokeOtherWebSessions($s->deviceId, $now) : 0;
-            if ($revoked > 0) {
-                $this->auditOp($s->deviceId, $s->deviceName, 'device', $s->deviceId, 'web-revoke-all', ['count' => $revoked]);
+            $revoked = $me !== null && $me['role'] === 'admin' && self::hasLiveToken($me, $now)
+                ? $this->repo->revokeOtherWebSessions($s->deviceId, $now) : ['revoked' => 0, 'codes' => 0];
+            if ($revoked['revoked'] > 0) {
+                $this->auditOp($s->deviceId, $s->deviceName, 'device', $s->deviceId, 'web-revoke-all',
+                    ['count' => $revoked['revoked']] + self::codesNote($revoked['codes']));
             }
-            return ['revoked' => $revoked];
+            return $revoked;
         });
     }
 
@@ -653,13 +686,13 @@ final class Api
     // ───────── 驗證 ─────────
 
     /** 有 Authorization 標頭時以權杖驗證（App）；否則以網頁管理的登入 Cookie 驗證。 */
-    private function authenticate(): Session
+    private function authenticate(string $route): Session
     {
         $header = Util::jsTrim($this->req->authorization());
         if ($header === '') {
             $cookie = WebSession::readCookie($this->req);
             if ($cookie !== null) {
-                return $this->cookieSession($cookie);
+                return $this->cookieSession($cookie, $route);
             }
         }
         if (preg_match('/^Bearer[' . Util::JS_SPACE . ']+([A-Za-z0-9_-]{20,200})\z/u', $header, $match) !== 1) {
@@ -694,7 +727,7 @@ final class Api
      * 網頁管理的登入 Cookie：閒置期限與登入期限；非 GET 的請求檢查 CSRF 權杖、Sec-Fetch-Site 與 JSON 本體
      * （檢查不通過時不延長期限）。
      */
-    private function cookieSession(string $token): Session
+    private function cookieSession(string $token, string $route): Session
     {
         $device = $this->repo->deviceByTokenHash(Crypto::sha256Hex($token));
         $now = Util::nowMs();
@@ -707,6 +740,7 @@ final class Api
         if ($this->req->method !== 'GET' && $this->req->method !== 'HEAD') {
             $sent = Util::jsTrim($this->req->header(WebSession::CSRF_HEADER) ?? '');
             if (!Crypto::constantTimeEqual($sent, $csrf) || WebSession::crossSite($this->req)) {
+                $this->auditDenied($device['device_id'], $device['name'], $this->req->method . ' ' . $route, 'csrf');
                 throw new ApiError(403, 'csrf_failed', '請求來源驗證失敗，請重新整理網頁後再試');
             }
             if ((($this->req->contentType() ?? '') !== '' || $this->req->declaredLength() > 0) && !WebSession::isJsonContent($this->req)) {
@@ -1112,9 +1146,6 @@ final class Api
 
     private function postLocation(Session $s, \stdClass $body): Response
     {
-        if ($s->role === 'viewer') {
-            throw new ApiError(403, 'forbidden', '檢視者不能回報位置');
-        }
         $tripId = Util::normalizeUuid($body->tripUUID ?? null);
         $lat = Util::num($body->latitude ?? null);
         $lon = Util::num($body->longitude ?? null);
@@ -1125,10 +1156,13 @@ final class Api
         $speed = Util::num($body->speed ?? null);
         $course = Util::num($body->course ?? null);
         // 與車趟的完成／刪除在同一把鎖下，已完成的車趟不會留下位置。
-        $this->db->transaction(function () use ($s, $tripId, $lat, $lon, $ts, $speed, $course): void {
+        $denied = $this->db->transaction(function () use ($s, $tripId, $lat, $lon, $ts, $speed, $course): ?string {
             $trip = $this->repo->getRecord('trip', $tripId);
-            if ($trip === null || $trip['deleted'] || $trip['payload'] === null || ($trip['payload']->isCompleted ?? null) === true || !Rules::visible($s, $trip)) {
-                throw new ApiError(403, 'forbidden', '車趟不存在、已完成或不在你的範圍');
+            if ($trip === null || $trip['deleted'] || $trip['payload'] === null || ($trip['payload']->isCompleted ?? null) === true) {
+                return 'closed';
+            }
+            if (!Rules::visible($s, $trip)) {
+                return 'scope';
             }
             $this->repo->upsertLocation([
                 'trip_id' => $tripId,
@@ -1142,7 +1176,14 @@ final class Api
                 'ts' => $ts,
                 'updated_at' => Util::nowMs(),
             ]);
+            return null;
         });
+        if ($denied !== null) {
+            if ($denied === 'scope') {
+                $this->auditDenied($s->deviceId, $s->deviceName, 'POST locations', 'scope');
+            }
+            throw new ApiError(403, 'forbidden', '車趟不存在、已完成或不在你的範圍');
+        }
         return Response::noContent();
     }
 
@@ -1217,11 +1258,12 @@ final class Api
                 throw new ApiError(409, 'last_admin', '最後一位可以使用的管理員不能降級');
             }
             $this->repo->updateDevice($id, $role, $binding);
+            $codes = $role === 'admin' ? 0 : $this->repo->dropCodesOf($id, Util::nowMs());
             $before = self::bindingOf($d);
             if ($role !== $d['role'] || Json::encode($binding) !== Json::encode($before)) {
                 $this->auditOp($s->deviceId, $s->deviceName, 'device', $id, 'update', [
                     'name' => $d['name'], 'from' => ['role' => $d['role'], 'driverBinding' => $before], 'to' => ['role' => $role, 'driverBinding' => $binding],
-                ]);
+                ] + self::codesNote($codes));
             }
             $updated = $this->repo->deviceById($id);
             if ($updated === null) {
@@ -1246,8 +1288,10 @@ final class Api
                 throw new ApiError(409, 'last_admin', '最後一位可以使用的管理員不能解除配對');
             }
             if ($d['revoked_at'] === null) {
-                $this->repo->revokeDevice($id, Util::nowMs());
-                $this->auditOp($s->deviceId, $s->deviceName, 'device', $id, 'revoke', ['name' => $d['name'], 'role' => $d['role'], 'platform' => $d['platform']]);
+                $now = Util::nowMs();
+                $this->repo->revokeDevice($id, $now);
+                $this->auditOp($s->deviceId, $s->deviceName, 'device', $id, 'revoke',
+                    ['name' => $d['name'], 'role' => $d['role'], 'platform' => $d['platform']] + self::codesNote($this->repo->dropCodesOf($id, $now)));
             }
         }));
         return Response::noContent();

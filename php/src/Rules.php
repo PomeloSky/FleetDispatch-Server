@@ -256,14 +256,21 @@ final class Rules
         return true;
     }
 
-    /** 駕駛人的個資遮蔽：證號、電話、備註改為空字串，移除證照到期日，其他欄位不變。 */
+    /** 遮蔽後保留的駕駛人欄位；其他欄位（包括以後新增、主機還不認得的）一律不給。 */
+    private const PUBLIC_DRIVER_FIELDS = ['entityUUID', 'name', 'lastModifiedAt'];
+
+    /** 駕駛人的個資遮蔽：只留 PUBLIC_DRIVER_FIELDS；證號、電話、備註改為空字串（App 需要這三個欄位存在）。 */
     public static function redactDriver(\stdClass $payload): \stdClass
     {
-        $out = clone $payload;
+        $out = new \stdClass();
+        foreach (self::PUBLIC_DRIVER_FIELDS as $k) {
+            if (property_exists($payload, $k)) {
+                $out->{$k} = $payload->{$k};
+            }
+        }
         $out->licenseNumber = '';
         $out->phoneNumber = '';
         $out->notes = '';
-        unset($out->licenseExpiryDate);
         return $out;
     }
 
