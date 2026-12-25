@@ -429,6 +429,12 @@ final class Db
         }
         try {
             $this->migrateSteps($schemaDir);
+        } catch (\PDOException $e) {
+            if (in_array((int) ($e->errorInfo[1] ?? 0), [1142, 1044, 1227], true)) {
+                error_log('[fleetdispatch-server] ' . $e->getMessage());
+                throw new SetupError('資料庫帳號沒有升級需要的權限：請加上 CREATE、ALTER、INDEX 權限後重新整理，或依 docs/migration.md 手動匯入新的欄位與資料表');
+            }
+            throw $e;
         } finally {
             $this->value("SELECT RELEASE_LOCK('fleetdispatch_migrate')");
         }
@@ -536,6 +542,10 @@ final class Db
     {
         foreach ($this->schemaStatements($schemaDir) as $sql) {
             foreach ($tables as $table) {
+                // 已經存在時略過：只有資料讀寫權限的帳號（手動匯入結構檔）連 CREATE TABLE IF NOT EXISTS 都不能執行
+                if ($this->driver === 'mysql' && $this->hasTable($table)) {
+                    continue;
+                }
                 if (preg_match('/\b' . $table . '\b/', $sql) === 1) {
                     $this->pdo->exec($sql);
                     break;
@@ -621,6 +631,22 @@ final class Db
             }
         }
         return in_array('ALL PRIVILEGES', $granted, true) || array_diff(['CREATE', 'ALTER', 'INDEX'], $granted) === [];
+    }
+
+    /** 內容不是合法 JSON 的有效資料。MariaDB 的 JSON_VALID 最多只接受 32 層，另外以 PHP 確認，不把巢狀較深的內容當成損壞。 */
+    public function corruptRecords(): int
+    {
+        $where = "FROM fd_records WHERE deleted = 0 AND (payload IS NULL OR json_valid(payload) = 0)";
+        $n = (int) $this->value("SELECT COUNT(*) {$where}");
+        if ($n === 0 || $this->driver === 'sqlite' || $n > 1000) {
+            return $n;
+        }
+        foreach ($this->all("SELECT payload {$where}") as $r) {
+            if (is_string($r['payload']) && json_decode($r['payload'], false, Json::DEPTH) !== null) {
+                $n--;
+            }
+        }
+        return $n;
     }
 
     private function hasIndex(string $table, string $index): bool

@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { DSN, hasPhp, MYSQL, only, seed, SETUP, VARIANTS, withServer } from './local-hosts.mjs';
+import { DSN, hasPhp, MYSQL, only, seed, SETUP, sqliteAccess, VARIANTS, withServer } from './local-hosts.mjs';
 
 const bearer = (token) => ({ Authorization: `Bearer ${token}` });
 const tool = (dir, args, env = {}) => spawnSync(process.execPath, ['docker/src/admin-tools.ts', ...args], { env: { ...process.env, FD_DATA_DIR: dir, ...env }, encoding: 'utf8' });
@@ -122,10 +122,42 @@ for (const [variant, { driver, access }] of Object.entries(VARIANTS)) {
         assert.deepEqual([r.status, r.json.error?.code], [403, 'https_required'], path);
       }
       assert.equal((await raw('session', { ...bearer(token), Host: '192.168.1.20' })).status, 403, '內部網路也一樣');
+      for (const p of ['../../admin', '../../admin/app.js']) {
+        const page = await raw(p, { Accept: 'text/html' }, true);
+        assert.equal(page.status, 403, p);
+        assert.doesNotMatch(page.text, /<script|function/);
+        assert.equal((await raw(p, { Accept: 'text/html', 'X-Forwarded-Proto': 'https' }, true)).status, 200, p);
+      }
       const ok = await raw('admin/health', { ...bearer(token), 'X-Forwarded-Proto': 'https' });
       assert.deepEqual([ok.status, ok.json.security.requireHttps], [200, true]);
-    }, { env: { FD_REQUIRE_HTTPS: '1' }, php: `'require_https' => true` });
+    }, { env: { FD_REQUIRE_HTTPS: '1' }, php: `'require_https' => 1` });
     assert.equal(db.all('SELECT * FROM fd_attempts').length, 0, '被拒絕的配對不算輸入錯誤');
+  });
+}
+
+const sqliteOnly = Object.entries(VARIANTS).filter(([, v]) => v.driver === 'sqlite');
+for (const [variant, { access }] of sqliteOnly) {
+  const skip = !only.includes(variant) ? `FD_LOCAL_VARIANTS=${only.join(',')}` : variant !== 'node' && !hasPhp ? '沒有 php 或 pdo_sqlite' : false;
+  test(`主機健康在大量車趟（車輛比車趟晚建立）時仍然很快（${variant}）`, { skip }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fd-many-'));
+    try {
+      const db = access(dir);
+      const token = seed(db, 'sqlite');
+      const insert = (entity, from, count, plate) => [`WITH RECURSIVE n(i) AS (SELECT ${from} UNION ALL SELECT i + 1 FROM n WHERE i < ${from + count - 1})
+        INSERT INTO fd_records (entity, id, seq, modified_at, deleted, payload, vehicle_plate, created_by, updated_by, updated_at, revision)
+        SELECT '${entity}', '${entity}-' || i, i, 1, 0, '{}', ${plate}, 'X', 'X', 1, 1 FROM n`];
+      db.exec([insert('trip', 1, 20000, `'P-' || (i % 21)`), insert('vehicle', 30000, 20, `'P-' || (i - 30000)`)]);
+      await withServer(variant, dir, async (call) => {
+        await call('GET', 'info');
+        const started = Date.now();
+        const health = (await call('GET', 'admin/health', token)).json;
+        const ms = Date.now() - started;
+        assert.equal(health.issues.find((i) => i.code === 'orphan-records').count, 952, '沒有對應車輛的車趟');
+        assert.ok(ms < 1000, `${ms} ms`);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 }
 
@@ -135,7 +167,8 @@ test('維護指令（備份、還原、撤銷管理員）留下稽核；撤銷�
   try {
     const db = VARIANTS.node.access(dir);
     const token = seed(db, 'sqlite');
-    assert.equal(tool(dir, ['backup']).status, 0, '舊版本的資料庫也能備份（還沒有稽核的結果欄位，不寫稽核）');
+    assert.equal(tool(dir, ['backup']).status, 0, '舊版本的資料庫也能備份');
+    const [first] = readdirSync(join(dir, 'backups'));
     rmSync(join(dir, 'backups'), { recursive: true });
     await withServer('node', dir, async (call) => {
       assert.equal((await call('POST', 'admin/pairing-codes', token, { role: 'admin' })).status, 200);
@@ -147,11 +180,45 @@ test('維護指令（備份、還原、撤銷管理員）留下稽核；撤銷�
     assert.equal(reset.status, 0, reset.stderr);
     assert.equal(db.all('SELECT * FROM fd_pairing_codes').length, 0);
     const log = () => db.all(`SELECT operation, summary FROM fd_audit WHERE entity = 'server' ORDER BY id`).map((r) => [r.operation, JSON.parse(r.summary)]);
-    assert.deepEqual(log(), [['upgrade', { from: 3, to: 4 }], ['backup', { file }], ['reset-admins', { count: 1, codes: 1 }]]);
+    assert.deepEqual(log(), [['backup', { file: first }], ['upgrade', { from: 3, to: 4 }], ['backup', { file }], ['reset-admins', { count: 1, codes: 1 }]]);
     const restore = tool(dir, ['restore', `backups/${file}`]);
     assert.equal(restore.status, 0, restore.stderr);
-    assert.deepEqual(log(), [['upgrade', { from: 3, to: 4 }], ['restore', { file }]], '還原到備份當時，再記下還原');
+    assert.deepEqual(log(), [['backup', { file: first }], ['upgrade', { from: 3, to: 4 }], ['restore', { file }]], '還原到備份當時，再記下還原');
     assert.equal(db.all('SELECT * FROM fd_devices WHERE revoked_at IS NULL').length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('還原：主機還在執行時拒絕；主機不正常結束後，原本的資料仍完整保存', nodeOnly, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fd-restore-'));
+  try {
+    const db = VARIANTS.node.access(dir);
+    seed(db, 'sqlite');
+    assert.equal(tool(dir, ['backup']).status, 0);
+    const [file] = readdirSync(join(dir, 'backups'));
+    const port = 22900 + Math.floor(Math.random() * 90);
+    const child = VARIANTS.node.start(dir, port);
+    const exited = new Promise((r) => child.once('exit', r));
+    for (let i = 0; i < 100 && !(await fetch(`http://127.0.0.1:${port}/api/v1/info`).then((r) => r.ok, () => false)); i++) await new Promise((r) => setTimeout(r, 100));
+    db.exec([[`UPDATE fd_meta SET v = '最新的名稱' WHERE k = 'name'`]]);
+    const running = tool(dir, ['restore', `backups/${file}`]);
+    assert.deepEqual([running.status, /主機還在執行/.test(running.stderr)], [1, true], running.stdout + running.stderr);
+    assert.equal(db.all(`SELECT v FROM fd_meta WHERE k = 'name'`)[0].v, '最新的名稱', '沒有還原');
+    child.kill('SIGKILL');
+    await exited;
+    const done = tool(dir, ['restore', `backups/${file}`]);
+    assert.equal(done.status, 0, done.stderr);
+    const kept = readdirSync(dir).filter((f) => f.startsWith('fleetdispatch.before-restore-'));
+    assert.equal(kept.length, 1);
+    assert.deepEqual(sqliteAccess(join(dir, kept[0])).all(`SELECT v FROM fd_meta WHERE k IN ('name', 'schema') ORDER BY k`).map((r) => r.v), ['最新的名稱', '4']);
+    assert.equal(db.all(`SELECT v FROM fd_meta WHERE k = 'schema'`)[0].v, '3');
+    assert.deepEqual(db.all(`SELECT operation FROM fd_audit`).map((r) => r.operation), ['restore'], '還原舊版本的備份也有紀錄');
+    // 目前的資料庫已經損毀時仍可還原
+    writeFileSync(join(dir, 'fleetdispatch.sqlite'), 'x'.repeat(5000));
+    const damaged = tool(dir, ['restore', `backups/${file}`]);
+    assert.equal(damaged.status, 0, damaged.stderr);
+    assert.equal(db.all('PRAGMA integrity_check')[0].integrity_check, 'ok');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -166,6 +233,15 @@ test('設定碼可以放在檔案（FD_SETUP_TOKEN_FILE）；讀不到或太短�
       assert.equal((await call('POST', 'pair', null, { code: 'token-from-a-file-0123', deviceId: crypto.randomUUID().toUpperCase(), deviceName: '手機', platform: 'ios' })).status, 200);
       assert.doesNotMatch(log(), /token-from-a-file/);
     }, { env: { FD_SETUP_TOKEN: '', FD_SETUP_TOKEN_FILE: file } });
+    // 範例檔的說明文字不能當成設定碼
+    await withServer('node', join(dir, 'example'), async (call) => {
+      const example = '請換成至少 16 個字元的隨機字串';
+      assert.equal((await call('POST', 'pair', null, { code: example, deviceId: crypto.randomUUID().toUpperCase(), deviceName: '猜測', platform: 'ios' })).status, 401);
+      const own = readFileSync(join(dir, 'example', 'setup-token.txt'), 'utf8').trim();
+      assert.equal((await call('POST', 'pair', null, { code: own, deviceId: crypto.randomUUID().toUpperCase(), deviceName: '手機', platform: 'ios' })).status, 200);
+    }, { env: { FD_SETUP_TOKEN: '請換成至少 16 個字元的隨機字串' } });
+    const both = spawnSync(process.execPath, ['docker/src/server.ts'], { env: { ...process.env, FD_DATA_DIR: join(dir, 'y'), FD_PORT: '0', FD_SETUP_TOKEN: 'a'.repeat(20), FD_SETUP_TOKEN_FILE: file }, encoding: 'utf8', timeout: 10000 });
+    assert.equal(both.status, 1, '兩種設定同時存在');
     for (const [path, content] of [[join(dir, 'missing'), null], [file, 'short']]) {
       if (content) writeFileSync(file, content);
       const r = spawnSync(process.execPath, ['docker/src/server.ts'], { env: { ...process.env, FD_DATA_DIR: join(dir, 'x'), FD_PORT: '0', FD_SETUP_TOKEN: '', FD_SETUP_TOKEN_FILE: path }, encoding: 'utf8', timeout: 10000 });

@@ -42,7 +42,7 @@ export async function upgradeCheck(query: Query, environment: (pending: boolean)
   const schemaVersion = row === undefined ? null : Number(row.v);
   const fresh = !tables.has('fd_records');
   if (schemaVersion === null) {
-    if (fresh) add('new-install', 'info', '還沒有資料庫：第一次啟動時建立最新的資料表。');
+    if (fresh) add('new-install', 'warning', '找不到資料：新安裝時是正常的；升級時請確認使用原本的 compose 檔、資料卷或資料庫。');
     else add('version-missing', 'warning', '有資料表但沒有版本紀錄（手動匯入的資料表）：第一次啟動時依實際的欄位判斷版本。');
   } else if (!Number.isInteger(schemaVersion) || schemaVersion < 1) {
     add('version-invalid', 'error', '資料庫的版本紀錄無法辨識，請先還原正常的備份。');
@@ -66,7 +66,7 @@ export async function upgradeCheck(query: Query, environment: (pending: boolean)
     const corrupt = await count('fd_records', `WHERE deleted = 0 AND (payload IS NULL OR json_valid(payload) = 0)`);
     if (corrupt > 0) add('corrupt-records', 'warning', `${corrupt} 筆資料的內容已經損壞（升級不會修復，也不會刪除）：建議先從備份還原。`);
   }
-  items.push(...environment(pending.length > 0));
+  items.push(...environment(pending.length > 0 || (schemaVersion === null && !fresh)));
   return {
     serverVersion: SERVER_VERSION, schemaVersion, targetSchemaVersion: SCHEMA_VERSION, pending,
     counts: { records: await count('fd_records', 'WHERE deleted = 0'), devices: await count('fd_devices', 'WHERE revoked_at IS NULL'), audit: await count('fd_audit'), history: await count('fd_record_history') },
@@ -81,7 +81,7 @@ export function formatReport(r: UpgradeReport): string {
     `FleetDispatch Server ${r.serverVersion} 升級預檢（只讀取，沒有修改任何資料）`,
     `資料表版本：${r.schemaVersion ?? '（沒有）'} → ${r.targetSchemaVersion}`,
     `資料：${r.counts.records} 筆，裝置 ${r.counts.devices} 台，稽核 ${r.counts.audit} 筆，修改歷史 ${r.counts.history} 筆`,
-    r.pending.length ? '啟動新版本時會執行：' : '不需要遷移資料表。',
+    r.pending.length ? '啟動新版本時會執行：' : r.schemaVersion === null ? '第一次啟動時會建立或補齊資料表。' : '不需要遷移資料表。',
     ...r.pending.map((p) => `  版本 ${p.to}：${p.description}`),
     ...r.items.map((i) => `[${LEVEL[i.level]}] ${i.message}`),
     r.ok ? '結果：可以升級。' : '結果：請先處理「不能升級」的項目。',

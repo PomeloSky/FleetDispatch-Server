@@ -98,7 +98,7 @@ final class Api
         $this->repo = new Repo($db);
         // 配對嘗試次數限制的來源（IPv6 以 /64 網段計算，docs/security-review.md §4.5）
         $this->ip = Util::rateLimitKey($req->clientIp($config->trustedProxies));
-        $this->twoStep = new TwoStep($this->repo, $db, $config, $this->ip, $this->checkFailureLimit(...), $this->auditOp(...), self::MAX_FAILED_AUDIT);
+        $this->twoStep = new TwoStep($this->repo, $db, $config, $this->ip, self::MAX_FAILURES, $this->auditOp(...), self::MAX_FAILED_AUDIT);
     }
 
     /** 取 `/api/v1/` 之後的路徑（支援基底路徑與 `/index.php/api/v1/`）；不是 API 路徑時回傳 null。 */
@@ -160,6 +160,10 @@ final class Api
         // 1.3.0：設定為只接受 HTTPS 時，連線資訊以外的端點都不處理（docs/deployment-security.md §1）
         if ($this->config->requireHttps && !$this->req->isHttps()) {
             throw new ApiError(403, 'https_required', '這台主機只接受 HTTPS 連線，請改用 https:// 的網址');
+        }
+        // 先收完本體再驗證權杖：權限以處理當時為準，不受本體傳送多久影響
+        if ($m !== 'GET' && $m !== 'HEAD' && $this->req->declaredLength() <= self::MAX_BODY_BYTES) {
+            $this->req->body(self::MAX_BODY_BYTES);
         }
         if ($is('POST', 'pair')) {
             return Response::json($this->pair($this->readJson()));
@@ -1278,6 +1282,7 @@ final class Api
             throw ApiError::badRequest('裝置 ID 必須是 UUID');
         }
         return $this->guardLastAdmin($s, $id, 'update', fn (): array => $this->db->transaction(function () use ($s, $id, $body): array {
+            $this->requireCallerAdmin($s);
             $d = $this->repo->deviceById($id);
             if ($d === null) {
                 throw new ApiError(404, 'not_found', '找不到這台裝置');
@@ -1322,6 +1327,15 @@ final class Api
         }));
     }
 
+    /** 在寫入交易中確認呼叫者仍是可以使用的管理員（處理期間可能被撤銷或降級）。 */
+    private function requireCallerAdmin(Session $s): void
+    {
+        $me = $this->repo->deviceById($s->deviceId);
+        if ($me === null || $me['role'] !== 'admin' || !self::hasLiveToken($me, Util::nowMs())) {
+            throw new ApiError(401, 'unauthorized', '權杖無效或已過期，請重新配對');
+        }
+    }
+
     private function deleteDevice(Session $s, string $rawId): Response
     {
         $id = Util::normalizeUuid($rawId);
@@ -1341,6 +1355,10 @@ final class Api
                 $this->repo->revokeDevice($id, $now);
                 $this->auditOp($s->deviceId, $s->deviceName, 'device', $id, 'revoke',
                     ['name' => $d['name'], 'role' => $d['role'], 'platform' => $d['platform']] + self::codesNote($this->repo->dropCodesOf($id, $now)));
+            } elseif (($codes = $this->repo->dropCodesOf($id, Util::nowMs())) > 0) {
+                // 自己登出的裝置留下的配對碼（docs/authorization.md §5）：管理員撤銷時一併刪除
+                $this->auditOp($s->deviceId, $s->deviceName, 'device', $id, 'revoke',
+                    ['name' => $d['name'], 'role' => $d['role'], 'platform' => $d['platform'], 'codes' => $codes]);
             }
         }));
         return Response::noContent();
@@ -1380,7 +1398,7 @@ final class Api
             $code = Crypto::newPairingCode();
             $id = Crypto::uuid4();
             try {
-                $this->repo->createCode([
+                $row = [
                     'id' => $id,
                     'code_hash' => Crypto::sha256Hex(Crypto::normalizePairingCode($code)),
                     'role' => $role,
@@ -1390,7 +1408,11 @@ final class Api
                     'created_by' => $s->deviceId,
                     'created_at' => $now,
                     'expires_at' => $expiresAt,
-                ]);
+                ];
+                $this->db->transaction(function () use ($s, $row): void {
+                    $this->requireCallerAdmin($s);
+                    $this->repo->createCode($row);
+                });
                 break;
             } catch (\PDOException $e) {
                 // 極少數情況下與舊的配對碼雜湊相同：換一組再試。

@@ -71,7 +71,8 @@ php_inner() {
     FD_DB_USER=fleetdispatch FD_DB_PASSWORD=fd-local-password node --test conformance/php-install.test.mjs
   # shellcheck disable=SC2086
   if [ "$1" = sqlite ]; then FD_LOCAL_VARIANTS=php node --test conformance/migration-php.test.mjs $LOCAL_TESTS
-  else FD_LOCAL_VARIANTS=mysql FD_DB_HOST=$FD_DB FD_DB_NAME=fd_migrate FD_DB_USER=fleetdispatch FD_DB_PASSWORD=fd-local-password node --test --test-concurrency=1 conformance/migration-v3-local.test.mjs conformance/deployment-local.test.mjs; fi
+  else FD_LOCAL_VARIANTS=mysql FD_DB_HOST=$FD_DB FD_DB_NAME=fd_migrate FD_DB_USER=fleetdispatch FD_DB_PASSWORD=fd-local-password FD_DB_DML_USER=fd_dml \
+    node --test --test-concurrency=1 conformance/migration-v3-local.test.mjs conformance/deployment-local.test.mjs conformance/upgrade-mysql-local.test.mjs; fi
 }
 
 php_run() { # 版本 類型 [docker 參數…]
@@ -86,15 +87,19 @@ run_php_sqlite() { php_image "$1"; php_run "$1" sqlite; }
 LEAST='SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX'
 run_php_mysql() (
   name=fd-test-$$; php_image "$1"
-  trap 'docker rm -f $name > /dev/null 2>&1; docker network rm $name > /dev/null 2>&1' EXIT
+  old=
+  trap '[ -n "$old" ] && rm -rf "$old"; docker rm -f $name > /dev/null 2>&1; docker network rm $name > /dev/null 2>&1' EXIT
   docker network create "$name" > /dev/null
   docker run -d --name "$name" --network "$name" -e MYSQL_ROOT_PASSWORD=root-local -e MYSQL_DATABASE=fleetdispatch -e MYSQL_USER=fleetdispatch \
     -e MYSQL_PASSWORD=fd-local-password "$2" > /dev/null
   cli=mysql; case $2 in mariadb*) cli=mariadb;; esac
   for _ in $(seq 1 90); do docker exec "$name" $cli -h 127.0.0.1 -ufleetdispatch -pfd-local-password fleetdispatch -e 'SELECT 1' > /dev/null 2>&1 && break; sleep 1; done
   docker exec "$name" $cli -uroot -proot-local -e "REVOKE ALL PRIVILEGES ON fleetdispatch.* FROM 'fleetdispatch'@'%'; GRANT $LEAST ON fleetdispatch.* TO 'fleetdispatch'@'%'; \
-    CREATE DATABASE fd_install CHARACTER SET utf8mb4; GRANT $LEAST ON fd_install.* TO 'fleetdispatch'@'%'; CREATE DATABASE fd_migrate CHARACTER SET utf8mb4; GRANT ALL PRIVILEGES ON fd_migrate.* TO 'fleetdispatch'@'%'; FLUSH PRIVILEGES;"
-  php_run "$1" mysql --network "$name" -e "FD_DB=$name"
+    CREATE DATABASE fd_install CHARACTER SET utf8mb4; GRANT $LEAST ON fd_install.* TO 'fleetdispatch'@'%'; CREATE DATABASE fd_migrate CHARACTER SET utf8mb4; GRANT ALL PRIVILEGES ON fd_migrate.* TO 'fleetdispatch'@'%'; \
+    CREATE USER 'fd_dml'@'%' IDENTIFIED BY 'fd-local-password'; GRANT SELECT, INSERT, UPDATE, DELETE ON fd_migrate.* TO 'fd_dml'@'%'; FLUSH PRIVILEGES;"
+  # 舊版本的程式（從 git 歷史取出）：1.1.0、1.2.0 實際建立的資料庫再升級
+  old=$(mktemp -d); for v in 1.1.0:80390de 1.2.0:2fed481; do mkdir "$old/${v%%:*}"; git archive "${v##*:}" php | tar -x -C "$old/${v%%:*}"; done
+  php_run "$1" mysql -v "$old:/old:ro" -e FD_OLD_RELEASES=/old --network "$name" -e "FD_DB=$name"
 )
 
 run() {

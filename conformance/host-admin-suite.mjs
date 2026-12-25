@@ -237,6 +237,8 @@ export async function hostAdminSuite(t, h) {
     const same = (a, b) => assert.deepEqual(a.map((e) => e.id), b.map((e) => e.id));
     same((await get('entity=pairingCode&operation=create&limit=500')).entries, all.entries.filter((e) => e.entity === 'pairingCode' && e.operation === 'create'));
     same((await get(`deviceId=${me.toLowerCase()}&limit=500`)).entries, all.entries.filter((e) => e.deviceId === me));
+    const kinds = new Set(['trip', 'vehicle', 'driver', 'maintenance', 'maintenanceItem', 'preset', 'tripRequest', 'part', 'workOrder', 'inspection']);
+    same((await get('entity=data&operation=create&limit=500')).entries, all.entries.filter((e) => kinds.has(e.entity) && e.operation === 'create'));
     const mid = all.entries[Math.floor(all.entries.length / 2)];
     same((await get(`from=${mid.at}&limit=500`)).entries, all.entries.filter((e) => e.at >= mid.at));
     same((await get(`to=${mid.at}&limit=500`)).entries, all.entries.filter((e) => e.at < mid.at));

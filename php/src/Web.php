@@ -109,6 +109,15 @@ final class Web
         ]);
     }
 
+    /** 只接受 HTTPS 的主機收到沒有加密的管理頁請求（與 core/src/web.ts 的 httpsOnlyResponse 相同）。 */
+    public static function httpsOnly(): Response
+    {
+        return Response::raw(403, "這台主機只接受 HTTPS 連線，請改用 https:// 的網址。\n", [
+            'Content-Type' => 'text/plain; charset=utf-8', 'Cache-Control' => 'no-store', 'X-Content-Type-Options' => 'nosniff',
+            'X-Robots-Tag' => 'noindex, nofollow', 'Referrer-Policy' => 'no-referrer', 'Cross-Origin-Resource-Policy' => 'same-origin',
+        ]);
+    }
+
     public static function response(string $kind, string $base, string $adminPath, string $appDir): Response
     {
         $common = [

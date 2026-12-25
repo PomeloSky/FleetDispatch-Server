@@ -90,6 +90,10 @@ for (const [variant, start] of Object.entries(VARIANTS)) {
           assert.ok(late.status === 200 || code(late)[1] === 'totp_required', JSON.stringify(late.json));
           assert.equal(sql(dir, 'SELECT * FROM fd_totp').length, 1, '只剩生效的那一個');
         }
+        // 恢復碼的次數限制（同一個來源 10 次）在同時送出很多請求時也準確；通過的不算失敗
+        const burst = await Promise.all(Array.from({ length: 30 }, () => call('POST', 'admin/totp/verify', admins[0], { recoveryCode: 'AAAAA-AAAAA' })));
+        const count = (c) => burst.filter((r) => r.json.error.code === c).length;
+        assert.deepEqual([count('totp_invalid'), count('rate_limited')], [10, 20]);
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });

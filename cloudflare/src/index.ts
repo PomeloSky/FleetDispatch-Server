@@ -3,7 +3,7 @@
 import type { SqlDb, SqlStatement } from '../../core/src/db.ts';
 import { handleRequest } from '../../core/src/handler.ts';
 import type { ServerConfig } from '../../core/src/types.ts';
-import { isOn, parseRetentionDays } from '../../core/src/util.ts';
+import { isOn, isPlaceholderToken, parseRetentionDays } from '../../core/src/util.ts';
 import { parseAdminPath } from '../../core/src/web.ts';
 
 interface Env {
@@ -79,7 +79,7 @@ export default {
     const config: ServerConfig = {
       variant: 'cloudflare',
       runtime: 'Cloudflare Workers',
-      setupToken: token.length >= 16 ? token : null,
+      setupToken: token.length >= 16 && !isPlaceholderToken(token) ? token : null,
       defaultName: env.FD_SERVER_NAME?.trim() || 'FleetDispatch Server',
       adminPath: admin.path,
       historyRetentionDays: retention.days,

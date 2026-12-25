@@ -1,7 +1,19 @@
 // 兩步驟驗證（1.3.0）的瀏覽器實測：設定（QR Code、第一組驗證碼、恢復碼）、登入的第二步、敏感操作的再驗證、停用。
 // 由 scripts/check-ui.sh 執行；只對本機新建、空的主機執行。
+import qrcode from 'qrcode-generator';
+
 import { codeSource } from '../conformance/two-step-suite.mjs';
 import { start } from './lib/ui.mjs';
+
+/** 以同一個套件重新產生 QR Code，與畫面比對（實際掃描由實機驗收）。 */
+function qrPath(text) {
+  const qr = qrcode(0, 'M');
+  qr.addData(text, 'Byte');
+  qr.make();
+  let d = '';
+  for (let y = 0; y < qr.getModuleCount(); y++) for (let x = 0; x < qr.getModuleCount(); x++) if (qr.isDark(y, x)) d += `M${x + 4} ${y + 4}h1v1h-1z`;
+  return d;
+}
 
 const { BASE, check, open, go, setup, webApi, shot, finish } = await start('check-admin-twostep');
 const { page } = await open();
@@ -15,13 +27,18 @@ check(await page.getByText('建議啟用兩步驟驗證').isVisible(), '主機�
 await go(page, '#twostep');
 check(await page.getByText('未啟用').isVisible(), '顯示未啟用');
 await page.getByLabel('驗證器的名稱').fill('甲的手機');
-await page.getByRole('button', { name: '開始設定' }).click();
+// 連按兩次只登記一次
+let enrolls = 0;
+page.on('request', (r) => { if (r.method() === 'POST' && r.url().endsWith('/admin/totp/authenticators')) enrolls++; });
+const [enrolled] = await Promise.all([page.waitForResponse((r) => r.url().endsWith('/admin/totp/authenticators')), page.getByRole('button', { name: '開始設定' }).dblclick()]);
+const { uri } = await enrolled.json();
 await page.waitForSelector('dialog svg.qr');
+check(enrolls === 1, '連按兩次只登記一次');
 const secret = (await page.locator('code.secret').textContent()).replace(/\s/g, '');
 check(/^[A-Z2-7]{32}$/.test(secret), '顯示可以手動輸入的密鑰');
 const next = codeSource(secret);
-// QR Code 真的是同一個內容：以同一個套件重新產生比對（掃描由實機驗收）
-check(await page.evaluate(() => document.querySelector('svg.qr path').getAttribute('d').length > 5000 && document.querySelector('svg.qr rect').getAttribute('fill') === '#fff'), 'QR Code 有內容，白底');
+const expected = qrPath(uri);
+check(await page.evaluate((d) => document.querySelector('svg.qr path').getAttribute('d') === d && document.querySelector('svg.qr rect').getAttribute('fill') === '#fff', expected), 'QR Code 的內容是這組密鑰，白底');
 await shot(page, '30-twostep-enroll');
 await page.getByLabel('驗證碼', { exact: true }).fill('000000');
 await page.getByRole('button', { name: '啟用', exact: true }).click();
@@ -34,6 +51,11 @@ check(codes.length === 10, '顯示 10 組恢復碼');
 await page.keyboard.press('Escape');
 check(await page.locator('ul.recovery').isVisible(), '還沒確認保存之前不能以 Esc 關閉');
 check(await page.getByRole('button', { name: '完成' }).isDisabled(), '還沒確認保存之前不能按完成');
+await page.evaluate(() => { location.hash = '#health'; });
+await page.waitForTimeout(500);
+check(await page.locator('ul.recovery').isVisible(), '還沒確認保存之前，換頁也不會關閉');
+await page.evaluate(() => { location.hash = '#twostep'; });
+await page.waitForTimeout(500);
 await shot(page, '31-twostep-recovery');
 await page.getByLabel('我已經保存恢復碼').check();
 await page.getByRole('button', { name: '完成' }).click();

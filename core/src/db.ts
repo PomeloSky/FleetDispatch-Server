@@ -480,6 +480,15 @@ export class Repo {
     return this.db.first<DeviceRow>(`SELECT * FROM fd_devices WHERE token_hash = ? AND revoked_at IS NULL`, [hash]);
   }
 
+  async isUsableAdmin(id: string, now: number): Promise<boolean> {
+    return (await this.db.first(`SELECT 1 AS x FROM fd_devices WHERE ${Repo.USABLE_ADMIN} AND device_id = ?`, [now, id])) !== null;
+  }
+
+  /** 刪除一台裝置建立、還可以使用的配對碼。 */
+  async dropCodesOf(id: string, now: number): Promise<number> {
+    return (await this.db.run(`${Repo.DROP_CODES} = ?`, [now, id])).changes;
+  }
+
   async deviceById(id: string): Promise<DeviceRow | null> {
     return this.db.first<DeviceRow>(`SELECT * FROM fd_devices WHERE device_id = ?`, [id]);
   }
@@ -618,14 +627,15 @@ export class Repo {
   }
 
   /**
-   * 改角色或綁定；把管理員改成非管理員、而沒有其他可以使用的管理員時不寫入（回傳 null）。
+   * 改角色或綁定；把管理員改成非管理員、而沒有其他可以使用的管理員，或呼叫者已經不是可以使用的管理員時不寫入（回傳 null）。
    * 不再是管理員時，同一個交易刪除它建立、還沒有使用的配對碼；回傳刪除的數量。
    */
-  async updateDevice(id: string, role: Role, binding: DriverBinding | null, now: number): Promise<number | null> {
+  async updateDevice(id: string, role: Role, binding: DriverBinding | null, now: number, callerId: string): Promise<number | null> {
     const [r, codes] = await this.db.batch([{
       sql: `UPDATE fd_devices SET role = ?, driver_uuid = ?, driver_name = ? WHERE device_id = ?
-         AND (? = 'admin' OR role != 'admin' OR revoked_at IS NOT NULL OR ${Repo.OTHER_ADMIN})`,
-      params: [role, binding?.driverUuid ?? null, binding?.driverName ?? null, id, role, now, id],
+         AND (? = 'admin' OR role != 'admin' OR revoked_at IS NOT NULL OR ${Repo.OTHER_ADMIN})
+         AND EXISTS (SELECT 1 FROM fd_devices WHERE ${Repo.USABLE_ADMIN} AND device_id = ?)`,
+      params: [role, binding?.driverUuid ?? null, binding?.driverName ?? null, id, role, now, id, now, callerId],
     }, {
       sql: `${Repo.DROP_CODES} = ? AND EXISTS (SELECT 1 FROM fd_devices WHERE device_id = ? AND role != 'admin')`, params: [now, id, id],
     }]);
@@ -663,15 +673,30 @@ export class Repo {
 
   /** 先登記一次嘗試再檢查（1.3.0）：同時送出很多請求時也不會超過次數。達到上限時回傳 false。 */
   async reserveAttempt(key: string, now: number, windowMs: number, max: number): Promise<boolean> {
-    const r = await this.db.run(
-      `INSERT INTO fd_attempts (ip, at) SELECT ?, ? WHERE (SELECT COUNT(*) FROM fd_attempts WHERE ip = ? AND at > ?) < ?`,
-      [key, now, key, now - windowMs, max],
-    );
+    const [, r] = await this.db.batch([
+      { sql: `DELETE FROM fd_attempts WHERE at < ?`, params: [now - 24 * 3600 * 1000] },
+      {
+        sql: `INSERT INTO fd_attempts (ip, at) SELECT ?, ? WHERE (SELECT COUNT(*) FROM fd_attempts WHERE ip = ? AND at > ?) < ?`,
+        params: [key, now, key, now - windowMs, max],
+      },
+    ]);
     return r.changes > 0;
   }
 
-  async clearAttempts(key: string): Promise<void> {
-    await this.db.run(`DELETE FROM fd_attempts WHERE ip = ?`, [key]);
+  /** 通過之後刪除這一次先登記的嘗試（不算失敗）。 */
+  async releaseAttempt(key: string, at: number): Promise<void> {
+    await this.db.run(`DELETE FROM fd_attempts WHERE rowid = (SELECT rowid FROM fd_attempts WHERE ip = ? AND at = ? LIMIT 1)`, [key, at]);
+  }
+
+  /**
+   * 通過之後重新計算次數：刪除這一次先登記的嘗試（`at`；沒有登記時是 null），之前失敗的換一個鍵保留，
+   * 主機健康的「24 小時登入失敗」才是完整的次數。
+   */
+  async settleAttempts(key: string, at: number | null): Promise<void> {
+    await this.db.batch([
+      { sql: `DELETE FROM fd_attempts WHERE rowid = (SELECT rowid FROM fd_attempts WHERE ip = ? AND at = ? LIMIT 1)`, params: [key, at ?? -1] },
+      { sql: `UPDATE fd_attempts SET ip = ? WHERE ip = ?`, params: [`${key}past`, key] },
+    ]);
   }
 
   // ───────── 兩步驟驗證（1.3.0） ─────────
@@ -747,12 +772,14 @@ export class Repo {
 
   // ───────── 配對碼 ─────────
 
-  async createCode(row: Omit<CodeRow, 'used_at'>): Promise<void> {
-    await this.db.run(
+  /** 建立配對碼；同一句確認建立的人仍是可以使用的管理員，不是時不寫入並回傳 false。 */
+  async createCode(row: Omit<CodeRow, 'used_at'>): Promise<boolean> {
+    const r = await this.db.run(
       `INSERT INTO fd_pairing_codes (id, code_hash, role, driver_uuid, driver_name, label, created_by, created_at, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [row.id, row.code_hash, row.role, row.driver_uuid, row.driver_name, row.label, row.created_by, row.created_at, row.expires_at],
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM fd_devices WHERE ${Repo.USABLE_ADMIN} AND device_id = ?)`,
+      [row.id, row.code_hash, row.role, row.driver_uuid, row.driver_name, row.label, row.created_by, row.created_at, row.expires_at, row.created_at, row.created_by],
     );
+    return r.changes > 0;
   }
 
   async findUsableCode(hash: string, now: number): Promise<CodeRow | null> {
@@ -1204,7 +1231,7 @@ export class Repo {
     const marks = entities.map(() => '?').join(', ');
     return Number((await this.db.first<{ n: number }>(
       `SELECT COUNT(*) AS n FROM fd_records r WHERE r.deleted = 0 AND r.entity IN (${marks}) AND r.vehicle_plate IS NOT NULL AND r.vehicle_plate != ''
-         AND NOT EXISTS (SELECT 1 FROM fd_records v WHERE v.entity = 'vehicle' AND v.deleted = 0 AND v.vehicle_plate = r.vehicle_plate)`, entities))?.n ?? 0);
+         AND r.vehicle_plate NOT IN (SELECT v.vehicle_plate FROM fd_records v WHERE v.entity = 'vehicle' AND v.deleted = 0 AND v.vehicle_plate IS NOT NULL)`, entities))?.n ?? 0);
   }
 
   async metaValue(key: string): Promise<string | null> {
@@ -1241,7 +1268,9 @@ export class Repo {
     add('at >= ?', f.from);
     add('at < ?', f.to);
     add('device_id = ?', f.deviceId);
-    add('entity = ?', f.entity);
+    // `data`：派車資料的修改（不含裝置、配對碼、主機等管理操作）
+    if (f.entity === 'data') where.push(`entity IN (${ENTITIES.map((e) => `'${e}'`).join(', ')})`);
+    else add('entity = ?', f.entity);
     add('entity_id = ?', f.entityId);
     add('operation = ?', f.operation);
     add('outcome = ?', f.outcome);

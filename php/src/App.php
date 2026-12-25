@@ -41,6 +41,10 @@ final class App
             if ($request->method === 'GET' || $request->method === 'HEAD') {
                 if ($adminPath !== null) {
                     $hit = Web::match($request->path, $adminPath);
+                    if ($hit !== null && $config !== null && $config->requireHttps && !$request->isHttps()) {
+                        // 只接受 HTTPS：只回說明，不提供登入頁（不自動轉址，避免反向代理設定不完整時無限轉址）
+                        return Web::httpsOnly();
+                    }
                     if ($hit !== null) {
                         return Web::response($hit[0], $hit[1], $adminPath, $appDir);
                     }

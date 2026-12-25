@@ -12,7 +12,7 @@ import { SCHEMA_VERSION } from '../../core/src/db.ts';
 import { handleRequest, LIMITS } from '../../core/src/handler.ts';
 import type { ServerConfig } from '../../core/src/types.ts';
 import { SERVER_VERSION } from '../../core/src/version.ts';
-import { isOn, parseRetentionDays } from '../../core/src/util.ts';
+import { isOn, isPlaceholderToken, parseRetentionDays } from '../../core/src/util.ts';
 import { parseAdminPath } from '../../core/src/web.ts';
 
 class NodeSqliteDb implements SqlDb {
@@ -82,7 +82,15 @@ mkdirSync(dataDir, { recursive: true });
 function setupToken(): string {
   let env = process.env.FD_SETUP_TOKEN?.trim();
   const secret = process.env.FD_SETUP_TOKEN_FILE?.trim();
-  if (!env && secret) {
+  if (env && isPlaceholderToken(env)) {
+    console.error('FD_SETUP_TOKEN 還是範例的文字，請換成自己的設定碼；這次改用自動產生的設定碼。');
+    env = undefined;
+  }
+  if (env && secret) {
+    console.error('FD_SETUP_TOKEN 與 FD_SETUP_TOKEN_FILE 只能設定一個，請刪除其中一個。');
+    process.exit(1);
+  }
+  if (secret) {
     try {
       env = readFileSync(secret, 'utf8').trim();
     } catch {

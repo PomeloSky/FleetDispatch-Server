@@ -21,10 +21,9 @@ final class TwoStep
     private const RECOVERY_CODES = 10;
     private const REQUIRED = '這台主機已啟用兩步驟驗證，請輸入驗證器 App 的 6 位數驗證碼或恢復碼';
     /** 驗證碼的嘗試次數在 fd_attempts 的鍵（不是 IP，不會與來源混淆）。 */
-    private const KEY = 'totp';
+    private const KEY = 'totp:';
 
     /**
-     * @param \Closure(int): void $checkFailureLimit 同一個來源失敗太多次時丟出 429
      * @param \Closure(string, string, string, string, string, array<string, mixed>|null, string): void $audit 裝置 ID、裝置名稱、種類、資料 ID、動作、摘要、結果
      */
     public function __construct(
@@ -32,7 +31,8 @@ final class TwoStep
         private readonly Db $db,
         private readonly Config $config,
         private readonly string $ip,
-        private readonly \Closure $checkFailureLimit,
+        /** 同一個來源 15 分鐘內最多失敗幾次（與配對碼共用）。 */
+        private readonly int $maxSourceFailures,
         private readonly \Closure $audit,
         private readonly int $maxFailedAudit,
     ) {
@@ -72,26 +72,32 @@ final class TwoStep
         $useRecovery = $recovery !== null && $recovery !== '';
         $factor = $useRecovery ? $this->checkRecoveryCode($recovery, $now) : $this->checkTotp((string) $totp, $now);
         if ($factor !== null) {
-            $this->repo->clearAttempts(self::KEY);
+            $this->repo->settleAttempts(self::KEY, $factor === 'totp' ? $now : null);
             return $factor;
         }
-        if ($this->repo->failuresSince($now - 3600 * 1000) <= $this->maxFailedAudit) {
+        // 驗證碼本身的次數限制已經夠嚴格，一律記錄；恢復碼與配對碼共用每小時的上限
+        if (!$useRecovery || $this->repo->failuresSince($now - 3600 * 1000) <= $this->maxFailedAudit) {
             ($this->audit)($deviceId, $deviceName, $operation === 'verify' ? 'totp' : 'device', '', $operation, ['reason' => 'totp_invalid'], 'failed');
         }
         throw new ApiError(403, 'totp_invalid', $useRecovery ? '恢復碼錯誤或已經用過' : '驗證碼錯誤或已經用過，請等驗證器顯示下一組');
     }
 
-    private function checkTotp(string $code, int $now): ?string
+    /** 先登記一次嘗試再比對：同時送出很多請求時也不會超過次數。已達上限時回傳最早那一次的時間。 */
+    private function reserve(string $key, int $max, int $now): int|false
     {
-        // 先登記一次嘗試再比對：同時送出很多請求時也不會超過次數
-        $oldest = $this->db->transaction(function () use ($now): int|false {
-            $f = $this->repo->failures(self::KEY, $now - self::ATTEMPT_WINDOW_MS);
-            if ($f['count'] >= self::MAX_FAILURES) {
+        return $this->db->transaction(function () use ($key, $max, $now): int|false {
+            $f = $this->repo->failures($key, $now - self::ATTEMPT_WINDOW_MS);
+            if ($f['count'] >= $max) {
                 return $f['oldest'] ?? $now;
             }
-            $this->repo->addAttempt(self::KEY, $now);
+            $this->repo->recordFailure($key, $now);
             return false;
         });
+    }
+
+    private function checkTotp(string $code, int $now): ?string
+    {
+        $oldest = $this->reserve(self::KEY, self::MAX_FAILURES, $now);
         if ($oldest !== false) {
             throw new ApiError(429, 'rate_limited', '驗證碼錯誤太多次，請稍後再試，或改用恢復碼',
                 max(1, (int) ceil(($oldest + self::ATTEMPT_WINDOW_MS - $now) / 1000)));
@@ -111,11 +117,14 @@ final class TwoStep
 
     private function checkRecoveryCode(string $code, int $now): ?string
     {
-        ($this->checkFailureLimit)($now);
+        $oldest = $this->reserve($this->ip, $this->maxSourceFailures, $now);
+        if ($oldest !== false) {
+            throw new ApiError(429, 'rate_limited', '嘗試太多次，請稍後再試', max(1, (int) ceil(($oldest + self::ATTEMPT_WINDOW_MS - $now) / 1000)));
+        }
         if ($this->repo->useRecoveryCode(Crypto::sha256Hex(Crypto::normalizePairingCode($code)), $now)) {
+            $this->repo->releaseAttempt($this->ip, $now);
             return 'recovery';
         }
-        $this->repo->recordFailure($this->ip, $now);
         return null;
     }
 
