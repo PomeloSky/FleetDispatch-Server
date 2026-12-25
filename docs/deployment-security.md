@@ -8,13 +8,13 @@
 
 - App 對外的網址只接受 HTTPS，並由系統檢查憑證；區域網路的 `http://` 要使用者確認才會連線。
 - 用 `http://` 開啟網頁管理時，「主機健康」會顯示 **目前的連線沒有加密**，內部網路的位址也一樣（只有在主機上以 `localhost` 開啟時不顯示）。
-- 確認 HTTPS 正常之後，建議設定**只接受 HTTPS**：沒有加密的請求一律回 `403 https_required`，只有連線資訊（`GET /api/v1/info`，沒有車隊資料）除外。預設關閉，不影響現有的部署。
+- 確認 HTTPS 正常之後，建議設定**只接受 HTTPS**：沒有加密的請求一律回 `403 https_required`，網頁管理只顯示改用 HTTPS 的說明；只有連線資訊（`GET /api/v1/info`，沒有車隊資料）除外。預設關閉，不影響現有的部署。
 
 | 部署方式 | 設定 |
 | --- | --- |
 | Cloudflare Workers | `wrangler.toml` 的 `[vars]` 加上 `FD_REQUIRE_HTTPS = "1"`；也可以在 SSL/TLS › Edge Certificates 開啟 **Always Use HTTPS** |
 | Docker | `compose.yaml` 的 `FD_REQUIRE_HTTPS: "1"`（Caddy 範例已經開啟） |
-| PHP | `config.php` 的 `'require_https' => true` |
+| PHP | `config.php` 的 `'require_https' => true`（`1`、`'1'` 也可以） |
 
 - 開啟後登入不了：反向代理沒有送出 `X-Forwarded-Proto: https`（§2）。先改回關閉，修正代理後再開啟。
 - 這個設定擋下請求時，權杖可能已經以沒有加密的方式送出過。曾經用 `http://` 連線的裝置，改用 HTTPS 後建議解除配對再重新配對。
@@ -48,6 +48,7 @@
 | 資料庫密碼 | `config.php`（權限 `600`，不能從網站下載） |
 | 部署用的 API Token | 自己的電腦或 CI 的機密設定 |
 
+- `FD_SETUP_TOKEN` 與 `FD_SETUP_TOKEN_FILE` 只能設定一個，兩個都有時主機不會啟動。範例檔裡的說明文字不會被當成設定碼。
 - 不要提交到版本控制，也不要貼在聊天或問題回報。`.gitignore` 已排除 `config.php`、`.dev.vars` 與資料庫。
 - 設定碼只有在沒有可以使用的管理員時才有效，但仍然要保密；外洩時換一組新的。
 - 配對碼、登入權杖與恢復碼只存雜湊。**驗證器的密鑰必須可以計算驗證碼，所以存在資料庫中**：資料庫與備份檔都要當成機密保管（[`two-step.md`](two-step.md)）。

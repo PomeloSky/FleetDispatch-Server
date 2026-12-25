@@ -15,14 +15,14 @@
 
 | 實作 | 指令 |
 | --- | --- |
-| Docker | `docker compose build`，再 `docker compose run --rm --no-deps fleetdispatch node docker/src/admin-tools.ts precheck` |
+| Docker | `docker compose build`，再 `docker compose run --rm --no-deps fleetdispatch node docker/src/admin-tools.ts precheck`（使用 Caddy 範例時，兩個指令都加上 `-f docker/examples/compose.caddy.yaml`） |
 | Cloudflare D1 | `npm run cf:precheck`（以 `wrangler` 查詢正式的資料庫；本機的資料庫加上 `-- --local`） |
 | PHP | 把新版本放在另一個資料夾，再 `php <新版本>/bin/upgrade-check.php <目前的>/config.php`。沒有 SSH 時，可以在主機控制台的「排程工作（Cron Jobs）」執行一次這個指令，結果會寄到信箱 |
 
 加上 `--json` 輸出 JSON。結束代碼：`0` 可以升級、`2` 有不能升級的項目、`1` 無法檢查。
 
 - **不能升級**：資料庫是較新的程式建立的、版本無法辨識、資料夾不能寫入、空間不夠備份。
-- **請先確認**：需要自己備份（MySQL、D1）、資料庫帳號沒有升級需要的權限、資料庫版本太舊、有損壞的資料。
+- **請先確認**：需要自己備份（MySQL、D1）、資料庫帳號沒有升級需要的權限、資料庫版本太舊、有損壞的資料、**找不到資料**（全新安裝時正常；不是全新安裝時，表示檢查的不是原本的資料庫或資料卷）。
 
 資料庫是較新的程式建立的時候，主機也會拒絕執行（`500`，訊息說明原因），不會寫入。
 
@@ -52,7 +52,7 @@
 
 ## 降版
 
-不支援；1.3.0 起，主機遇到較新的資料表會拒絕執行。1.3.0 的資料表換回 1.2.0 的程式時（1.2.0 沒有這項檢查），1.2.0 仍可讀寫（只多了它不使用的欄位與資料表），但不會更新裝置活動與稽核的結果；仍建議還原升級前的備份。
+不支援；1.3.0 起，主機遇到較新的資料表會拒絕執行。1.3.0 的資料表換回 1.2.0 的程式時（1.2.0 沒有這項檢查），1.2.0 仍可讀寫（只多了它不使用的欄位與資料表），但不會更新裝置活動與稽核的結果，**也不檢查兩步驟驗證與只接受 HTTPS 的設定**：啟用過兩步驟驗證時，換回 1.2.0 後只要配對碼就能登入。請還原升級前的備份，並儘快再升級。
 升級到 1.2.0 後若要回到 1.1.x，請還原升級前的備份（1.1.x 讀得到 1.2.0 的資料表，但不會更新 `revision`、不寫歷史；之後再升級時版本不會再遷移，`revision` 會與實際的修改次數不符）。
 不還原備份而直接換回 1.1.x 的程式時，1.2.0 的網頁登入（權杖只在 Cookie）在 1.1.x 不能使用，網頁管理要重新登入；App 不受影響。
 
@@ -66,6 +66,8 @@
 - `conformance/migration-v3-local.test.mjs`（Docker／Node、PHP＋SQLite）：1.2.0 的資料庫升級到目前版本：先備份、資料與稽核不變、裝置的版本是未知；升級中斷（部分欄位已存在）後重新啟動會完成；再次啟動不重複。
 - `conformance/deployment-local.test.mjs`（Docker／Node、PHP＋SQLite、PHP＋MySQL）：升級預檢不寫入任何資料、列出每一步與未完成的升級；較新的資料庫拒絕執行。
 - `conformance/migration-d1.test.mjs`（Cloudflare D1，wrangler 本機模式）：1.2.0 的資料庫先預檢，再升級到目前版本，資料、登入與稽核不變。
+- `conformance/upgrade-mysql-local.test.mjs`（PHP＋MySQL、MariaDB）：以 1.1.0 與 1.2.0 當時的程式建立主機、配對與寫入，再換成目前版本：資料、配對、稽核與歷史都保留，可以繼續同步；
+  另以只有 `SELECT, INSERT, UPDATE, DELETE` 的帳號確認訊息說明缺少的權限，手動補齊後能繼續。由 `scripts/test-local.sh php-mysql` 執行。
 - `conformance/migration-php.test.mjs`：PHP＋SQLite 版的相同測試（需要 `php` 與 `pdo_sqlite`）。
 - Cloudflare D1：以 `wrangler d1 execute --local` 建立 1.1.0 的資料表與資料，再以 `wrangler dev --local` 啟動確認（2026-11-06 手動驗證：版本 1 → 2、既有資料 `revision = 1`、歷史資料表已建立）。
 - MySQL：需要有 MySQL 的環境（CI）執行 `conformance/` 的測試。

@@ -330,6 +330,15 @@ sqlite3 /home/帳號/fleetdispatch/data/fleetdispatch.sqlite \
   mysql -u fleetdispatch -p fleetdispatch < fleetdispatch-2026-11-02.sql
   ```
 
+  備份檔會先刪除再重建資料表，需要 `DROP`（通常還有 `LOCK TABLES`）權限，第 4 節的最小權限沒有這兩項：請用資料庫的管理帳號，
+  或在控制台／phpMyAdmin 還原；也可以暫時給予、還原後收回：
+
+  ```sql
+  GRANT DROP, LOCK TABLES ON fleetdispatch.* TO 'fleetdispatch'@'localhost';
+  -- 還原之後
+  REVOKE DROP, LOCK TABLES ON fleetdispatch.* FROM 'fleetdispatch'@'localhost';
+  ```
+
   還原後，各裝置會在下一次同步時以主機的資料為準。
 
 - **SQLite**：主機執行中也可以安全備份：
