@@ -146,6 +146,7 @@ server {
   ```
 
   備份檔在別處時，先以 `docker compose cp <檔案> fleetdispatch:/data/backups/` 放回資料卷。
+  主機還在執行時會拒絕還原。資料庫損壞、無法讀取時，原本的檔案會原樣另存，再換成備份。
   還原後，各裝置會在下一次同步時以主機的資料為準。
 
 ## 8. 管理員裝置遺失：恢復第一次設定
@@ -165,12 +166,16 @@ docker compose exec fleetdispatch node docker/src/admin-tools.ts reset-admins
 
 ```sh
 docker compose exec fleetdispatch node docker/src/admin-tools.ts backup
+git stash                 # compose.yaml 改過設定時，先收起自己的修改
 git pull
+git stash pop             # 再放回來；顯示 CONFLICT 時，先編輯 compose.yaml 處理完再繼續
 docker compose build
 # 升級預檢（只讀取；docs/migration.md）
 docker compose run --rm --no-deps fleetdispatch node docker/src/admin-tools.ts precheck
 docker compose up -d
 ```
+
+使用 Caddy 範例時，每一個 `docker compose` 都要加上 `-f docker/examples/compose.caddy.yaml`（備份、預檢與還原也一樣），否則會用到另一個資料卷。
 
 ## 10. 疑難排解
 
@@ -184,7 +189,8 @@ docker compose up -d
 | 輸入設定碼後顯示錯誤 | 設定碼打錯；或主機已經有管理員（設定碼只在沒有管理員時有效，其他裝置請用配對碼） |
 | 「嘗試太多次，請稍後再試」 | 同一個 IP 在 15 分鐘內配對失敗 10 次，等 15 分鐘。放在反向代理後面卻沒有設 `FD_TRUST_PROXY=1` 時，所有裝置會被當成同一個 IP |
 | 「此裝置已被解除配對」 | 管理員解除了這台裝置，或權杖 90 天未使用而過期；請管理員建立新的配對碼重新連線 |
-| 容器一直重啟 | `docker compose logs fleetdispatch` 查看；`FD_SETUP_TOKEN` 少於 16 個字元時主機不會啟動 |
+| 容器一直重啟 | `docker compose logs fleetdispatch` 查看；`FD_SETUP_TOKEN` 少於 16 個字元、或同時設定 `FD_SETUP_TOKEN` 與 `FD_SETUP_TOKEN_FILE` 時主機不會啟動 |
+| 啟動紀錄顯示資料夾不能寫入（`EACCES`、`unable to open database file`） | 把 `/data` 改成掛載自己的資料夾（例如 `./data:/data`）時，資料夾要讓容器的使用者（UID 1000）寫入：在主機上執行 `sudo chown -R 1000:1000 ./data`，或在 `compose.yaml` 加上 `user: "<你的 UID>:<GID>"` |
 | 打開網頁管理的網址卻看到 App 介紹（首頁） | 網址與 `FD_ADMIN_PATH` 不同（大小寫也要相同），或設成了 `off`；改了 `compose.yaml` 之後要 `docker compose up -d` 重新建立容器。啟動紀錄（`docker compose logs fleetdispatch`）會顯示目前的管理網址 |
 
 ## 11. 網頁管理（瀏覽器）

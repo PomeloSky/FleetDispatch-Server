@@ -479,7 +479,7 @@ App 的資料格式中，巡檢、工單與車趟之間沒有直接的關聯欄�
 
 ### 7.11 操作稽核的篩選與匯出（1.3.0）
 
-`GET /admin/audit` 的參數都可省略、可以組合：`from`、`to`（毫秒，`from <= at < to`）、`deviceId`（操作者）、`entity`、`id`（資料 ID）、`operation`、
+`GET /admin/audit` 的參數都可省略、可以組合：`from`、`to`（毫秒，`from <= at < to`）、`deviceId`（操作者）、`entity`（`data` 是全部的業務資料，不含裝置、配對碼、主機等管理操作）、`id`（資料 ID）、`operation`、
 `outcome`（`ok`、`failed`），加上原本的 `before`、`limit`。格式不對時 `400 invalid_request`。
 
 - `outcome`：`failed` 是沒有成功的管理操作，`summary` 的 `reason` 是原因：`invalid_code`（登入或配對的碼錯誤；`deviceId`、`entityId` 是空字串，`deviceName` 是對方自己填的名稱）、
