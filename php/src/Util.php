@@ -196,7 +196,8 @@ final class Util
         }
         $bin = str_contains($s, ':') ? @inet_pton($s) : false;
         if ($bin === false || strlen($bin) !== 16) {
-            return substr($ip, 0, 64);
+            // 不是 IP 的值（代理層數設定錯誤時可能由用戶端填寫）另外標示，不會與程式自己的鍵相同
+            return preg_match('/^\d{1,3}(\.\d{1,3}){3}\z/', trim($ip)) === 1 ? trim($ip) : '?' . substr($ip, 0, 63);
         }
         /** @var array<int, int> $g */
         $g = array_values(unpack('n8', $bin));

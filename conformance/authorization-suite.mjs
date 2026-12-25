@@ -2,6 +2,7 @@
 // 依 routes.mjs 對每一個端點測試：沒有登入、無效或已撤銷的權杖、角色不足、不支援的方法、網頁登入沒有 CSRF 權杖；
 // 再對每一種資料測試物件層級（別人的資料）與欄位層級（個資、簽核欄位）。
 
+import { connect } from 'node:net';
 import assert from 'node:assert/strict';
 
 import { ROUTES } from './routes.mjs';
@@ -171,6 +172,36 @@ export async function authorizationSuite(t, h) {
     assert.equal((await api('POST', 'locations', { token: driverB.token, body: bodies.locations })).status, 204);
     const seen = async (token) => (await api('GET', 'locations', { token })).json.locations.filter((l) => l.tripUUID === ids.trip).length;
     assert.deepEqual([await seen(driver.token), await seen(driverB.token), await seen(viewer.token), await seen(admin)], [0, 1, 1, 1]);
+  });
+
+  await t.test('1.3.0 授權：權限以處理當時為準（本體還在傳送時被撤銷就不處理）；撤銷自己登出的管理員時刪除他留下的配對碼', async () => {
+    const url = new URL(base);
+    /** 先送出標頭與一部分本體，執行 during 之後才送完；回傳狀態碼。 */
+    const slow = (method, path, token, body, during) => new Promise((resolve, reject) => {
+      const text = JSON.stringify(body);
+      const socket = connect(Number(url.port), url.hostname, () => {
+        socket.write(`${method} /api/v1/${path} HTTP/1.1\r\nHost: ${url.host}\r\nAuthorization: Bearer ${token}\r\nContent-Type: application/json\r\nContent-Length: ${text.length}\r\nConnection: close\r\n\r\n${text.slice(0, 5)}`);
+        setTimeout(() => during().then(() => socket.write(text.slice(5)), reject), 300);
+      });
+      let out = '';
+      socket.on('data', (d) => { out += d; const m = /^HTTP\/1\.1 (\d+)/.exec(out); if (m) { resolve(Number(m[1])); socket.destroy(); } });
+      socket.on('error', reject);
+    });
+    const target = await pair('viewer', '授權測試提升的對象');
+    for (const [method, path, body] of [['POST', 'admin/pairing-codes', { role: 'admin' }], ['PATCH', `admin/devices/${target.deviceId}`, { role: 'admin' }], ['POST', 'events', { events: [] }]]) {
+      const d = await pair('admin', '授權測試傳送中撤銷');
+      assert.equal(await slow(method, path, d.token, body, async () => { assert.equal((await asAdmin('DELETE', `admin/devices/${d.deviceId}`)).status, 204); }), 401, path);
+    }
+    assert.equal((await asAdmin('GET', 'admin/devices')).json.devices.find((d) => d.deviceId === target.deviceId).role, 'viewer');
+    assert.equal((await asAdmin('DELETE', `admin/devices/${target.deviceId}`)).status, 204);
+
+    const left = await pair('admin', '授權測試自己登出');
+    const code = (await api('POST', 'admin/pairing-codes', { token: left.token, body: { role: 'admin' } })).json;
+    assert.equal((await api('POST', 'unpair', { token: left.token })).status, 204);
+    const listed = async () => (await asAdmin('GET', 'admin/pairing-codes')).json.codes.some((c) => c.id === code.id);
+    assert.equal(await listed(), true, '自己登出時保留（docs/authorization.md §5）');
+    assert.equal((await asAdmin('DELETE', `admin/devices/${left.deviceId}`)).status, 204);
+    assert.equal(await listed(), false);
   });
 
   await t.test('1.3.0 授權：讀取範圍與欄位。快照與增量相同；主機不認得的駕駛人欄位也不外流；刪除的紀錄不透露給範圍外的人', async () => {

@@ -190,6 +190,8 @@ export async function twoStepSuite(t, h) {
     const burst = await Promise.all(Array.from({ length: 12 }, () => asAdmin('POST', 'admin/totp/verify', { totp: guess })));
     const count = (code) => burst.filter((r) => r.json.error.code === code).length;
     assert.deepEqual([count('totp_invalid'), count('rate_limited')], [5, 7]);
+    const failures = async () => ok(await asAdmin('GET', 'admin/health')).sync.failedLogins24h;
+    const before = await failures();
     const right = await next();
     const locked = await asAdmin('POST', 'admin/totp/verify', { totp: right });
     expectError(locked, 429, 'rate_limited');
@@ -200,6 +202,7 @@ export async function twoStepSuite(t, h) {
     assert.equal((await asAdmin('DELETE', `admin/devices/${viewer.deviceId}`)).status, 204);
     ok(await asAdmin('POST', 'admin/totp/verify', { recoveryCode: recovery[1] }));
     ok(await asAdmin('POST', 'admin/totp/verify', { totp: right }));
+    assert.equal(await failures(), before, '通過之後，之前的失敗仍計入主機健康');
   });
 
   await t.test('1.3.0 兩步驟驗證：管理驗證器都要帶驗證碼；新增第二個、移除、重新產生恢復碼、停用', async () => {

@@ -54,7 +54,10 @@ final class Config
         $rawToken = $data['setup_token'] ?? null;
         if (is_string($rawToken)) {
             $t = Util::jsTrim($rawToken);
-            if (Util::utf16Length($t) >= 16) {
+            // 範例檔的說明文字沒有改掉就部署時，不能當成設定碼（任何人都看得到範例檔）
+            if (preg_match('/請換成|至少 16 個字元/u', $t) === 1) {
+                error_log('[fleetdispatch-server] config.php 的 setup_token 還是範例的文字，請換成自己的設定碼；目前視為沒有設定。');
+            } elseif (Util::utf16Length($t) >= 16) {
                 $setupToken = $t;
             } elseif ($t !== '') {
                 error_log('[fleetdispatch-server] config.php 的 setup_token 至少要 16 個字元；目前視為沒有設定。');
@@ -92,8 +95,8 @@ final class Config
             self::proxyHops($data['trust_proxy'] ?? 0),
             $adminPath,
             $retention,
-            ($data['totp_disabled'] ?? false) === true,
-            ($data['require_https'] ?? false) === true,
+            self::isOn($data['totp_disabled'] ?? false),
+            self::isOn($data['require_https'] ?? false),
         );
     }
 
@@ -123,6 +126,12 @@ final class Config
             return [30, '修改前後歷史的保留天數最少 30 天，已改用 30 天'];
         }
         return [$n, null];
+    }
+
+    /** 開關設定：true、1 與 '1'、'true'、'on'、'yes' 是開啟（與環境變數相同），其他是關閉。 */
+    private static function isOn(mixed $v): bool
+    {
+        return $v === true || $v === 1 || (is_string($v) && preg_match('/^(1|true|on|yes)\z/i', trim($v)) === 1);
     }
 
     /** trust_proxy：信任的反向代理層數（非負整數；舊式的 true 視為 1、false 視為 0）。 */

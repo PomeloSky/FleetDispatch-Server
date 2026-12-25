@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { fixture, uuid } from './local-hosts.mjs';
+import { totpAt } from './two-step-suite.mjs';
 
 const env = { ...process.env, WRANGLER_SEND_METRICS: 'false' };
 const CONFIG = ['--config', 'cloudflare/wrangler.toml'];
@@ -62,6 +63,12 @@ INSERT INTO fd_records (entity, id, seq, modified_at, deleted, payload, vehicle_
     const snap = await get('snapshot');
     assert.deepEqual([JSON.stringify(snap.snapshot.vehicles[0]), snap.revisions[`vehicle:${vehicleId}`]], [vehicle, 7]);
     assert.deepEqual((await get('admin/audit')).entries.map((e) => [e.operation, e.summary]), [['upgrade', '{"from":3,"to":4}']]);
+    // 恢復碼的次數限制在同時送出很多請求時也準確
+    const post = async (path, body) => (await fetch(`http://127.0.0.1:${port}/api/v1/admin/totp/${path}`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json();
+    const e = await post('authenticators', { label: '甲' });
+    assert.equal((await post(`authenticators/${e.id}/confirm`, { totp: totpAt(e.secret, Date.now()) })).enabled, true);
+    const burst = await Promise.all(Array.from({ length: 30 }, () => post('verify', { recoveryCode: 'AAAAA-AAAAA' })));
+    assert.equal(burst.filter((r) => r.error.code === 'totp_invalid').length, 10);
   } finally {
     if (child) process.kill(-child.pid, 'SIGKILL');
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

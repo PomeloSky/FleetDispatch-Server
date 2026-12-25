@@ -8,7 +8,7 @@
 //
 // 本機開發時以 FD_DATA_DIR 指定資料夾。
 
-import { accessSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statfsSync, statSync } from 'node:fs';
+import { accessSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -28,12 +28,38 @@ function open(): DatabaseSync {
   return db;
 }
 
-/** 維護操作的稽核紀錄（1.3.0，docs/audit-history.md §3）。舊版本的資料庫還沒有 outcome 欄位時不寫。 */
+/** 維護操作的稽核紀錄（1.3.0，docs/audit-history.md §3）。舊版本的資料庫還沒有 outcome 欄位，升級時會補上 `ok`。 */
 function audit(db: DatabaseSync, operation: string, summary: Record<string, unknown>): void {
   const hasOutcome = db.prepare(`SELECT 1 FROM pragma_table_info('fd_audit') WHERE name = 'outcome'`).get() !== undefined;
-  if (!hasOutcome) return;
-  db.prepare(`INSERT INTO fd_audit (at, device_id, device_name, entity, entity_id, operation, summary, outcome) VALUES (?, '', '主機的維護指令', 'server', '', ?, ?, 'ok')`)
+  db.prepare(`INSERT INTO fd_audit (at, device_id, device_name, entity, entity_id, operation, summary${hasOutcome ? ', outcome' : ''})
+    VALUES (?, '', '主機的維護指令', 'server', '', ?, ?${hasOutcome ? `, 'ok'` : ''})`)
     .run(Date.now(), operation, JSON.stringify(summary));
+}
+
+/**
+ * 還原之前保存目前的資料庫（回傳檔名）。先把 WAL 併入資料庫檔案：主機不正常結束時，最近的資料可能只在 -wal 裡。
+ * 這個步驟需要獨占資料庫，所以主機還在執行時會失敗，不繼續還原。資料庫已經損毀、無法開啟時，原樣保存全部的檔案。
+ */
+function keepCurrent(): string | null {
+  if (!existsSync(dbPath)) return null;
+  const kept = join(dataDir, `fleetdispatch.before-restore-${Date.now()}.sqlite`);
+  try {
+    const db = new DatabaseSync(dbPath, { timeout: 2000 });
+    try {
+      const mode = db.prepare('PRAGMA journal_mode = DELETE').get() as { journal_mode: string };
+      if (mode.journal_mode !== 'delete') throw new Error('database is locked');
+    } finally {
+      db.close();
+    }
+  } catch (e) {
+    if (/locked|busy/i.test((e as Error).message)) {
+      console.error('主機還在執行，沒有還原。請先停止主機（docker compose stop fleetdispatch）再試。');
+      process.exit(1);
+    }
+    for (const suffix of ['-wal', '-shm']) if (existsSync(dbPath + suffix)) copyFileSync(dbPath + suffix, kept + suffix);
+  }
+  copyFileSync(dbPath, kept);
+  return kept;
 }
 
 /** 升級預檢的環境項目：備份的空間與寫入權限。 */
@@ -108,13 +134,15 @@ switch (command) {
       console.error('備份檔損毀，沒有還原。');
       process.exit(1);
     }
-    if (existsSync(dbPath)) copyFileSync(dbPath, join(dataDir, `fleetdispatch.before-restore-${Date.now()}.sqlite`));
+    const kept = keepCurrent();
+    // 先複製到暫存檔再取代：空間不足時原本的資料庫不受影響
+    copyFileSync(source, `${dbPath}.restoring`);
     for (const suffix of ['-wal', '-shm']) rmSync(dbPath + suffix, { force: true });
-    copyFileSync(source, dbPath);
+    renameSync(`${dbPath}.restoring`, dbPath);
     const restored = open();
     audit(restored, 'restore', { file: basename(source) });
     restored.close();
-    console.log(`已從 ${source} 還原。原本的資料庫另存為 fleetdispatch.before-restore-*.sqlite。`);
+    console.log(`已從 ${source} 還原。${kept ? `原本的資料庫另存為 ${basename(kept)}。` : ''}`);
     break;
   }
   case 'setup-token': {

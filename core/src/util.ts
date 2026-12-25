@@ -112,7 +112,8 @@ function parseIPv6(input: string): number[] | null {
  */
 export function rateLimitKey(ip: string): string {
   const g = parseIPv6(ip);
-  if (g === null) return ip.slice(0, 64);
+  // 不是 IP 的值（代理層數設定錯誤時可能由用戶端填寫）另外標示，不會與程式自己的鍵相同
+  if (g === null) return /^\d{1,3}(\.\d{1,3}){3}$/.test(ip.trim()) ? ip.trim() : `?${ip.slice(0, 63)}`;
   if (g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff) return `${g[6] >> 8}.${g[6] & 255}.${g[7] >> 8}.${g[7] & 255}`;
   return `${g.slice(0, 4).map((x) => x.toString(16)).join(':')}::/64`;
 }
@@ -130,6 +131,9 @@ export function parseRetentionDays(raw: string | number | undefined | null): { d
   if (n < 30) return { days: 30, error: `修改前後歷史的保留天數最少 30 天，已改用 30 天` };
   return { days: n };
 }
+
+/** 範例檔的說明文字沒有改掉就部署時，不能當成設定碼（任何人都看得到範例檔）。 */
+export const isPlaceholderToken = (token: string): boolean => /請換成|至少 16 個字元/.test(token);
 
 /** 開關設定（環境變數）：`1`、`true`、`on`、`yes` 是開啟，其他（包括沒有設定）是關閉。 */
 export const isOn = (raw: string | undefined | null): boolean => /^(1|true|on|yes)$/i.test((raw ?? '').trim());

@@ -67,4 +67,14 @@ await page.getByRole('button', { name: '清除' }).click();
 await page.waitForFunction(() => location.hash === '#audit' && document.querySelectorAll('tbody tr').length > 5);
 check(await page.locator('tbody tr', { hasText: '匯出稽核紀錄' }).count() === 1, '匯出本身也留下紀錄');
 
+console.log('換頁');
+await page.route('**/admin/health', async (route) => { await new Promise((r) => setTimeout(r, 1200)); await route.continue().catch(() => {}); });
+await page.evaluate(() => { location.hash = '#health'; });
+await page.waitForTimeout(200);
+await page.evaluate(() => { location.hash = '#sessions'; });
+await page.waitForTimeout(1800);
+check(await page.locator('#panel').textContent().then((x) => x.includes('網頁登入') && !x.includes('這台主機的版本、資料量')), '較慢的上一個畫面不會蓋掉現在的畫面');
+await go(page, '#audit?action=data%3Acreate');
+check(await page.locator('tbody tr').count().then((n) => n > 0) && !(await page.locator('tbody').textContent()).includes('建立配對碼'), '篩選「新增資料」不含管理操作');
+
 await finish();

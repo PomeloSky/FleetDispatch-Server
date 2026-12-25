@@ -33,7 +33,7 @@ final class UpgradeCheck
         $fresh = !$db->hasTable('fd_records');
         if ($version === null) {
             if ($fresh) {
-                $add('new-install', 'info', '還沒有資料庫：第一次啟動時建立最新的資料表。');
+                $add('new-install', 'warning', '找不到資料：新安裝時是正常的；升級時請確認 config.php 指向原本的資料庫。');
             } else {
                 $add('version-missing', 'warning', '有資料表但沒有版本紀錄（手動匯入的資料表）：第一次啟動時依實際的欄位判斷版本。');
             }
@@ -62,11 +62,11 @@ final class UpgradeCheck
                 }
             }
         }
-        $corrupt = $count('fd_records', 'WHERE deleted = 0 AND (payload IS NULL OR json_valid(payload) = 0)');
+        $corrupt = $db->hasTable('fd_records') ? $db->corruptRecords() : 0;
         if ($corrupt > 0) {
             $add('corrupt-records', 'warning', "{$corrupt} 筆資料的內容已經損壞（升級不會修復，也不會刪除）：建議先從備份還原。");
         }
-        foreach ($db->upgradeEnvironment($pending !== []) as [$code, $level, $message]) {
+        foreach ($db->upgradeEnvironment($pending !== [] || ($version === null && !$fresh)) as [$code, $level, $message]) {
             $add($code, $level, $message);
         }
 
@@ -87,7 +87,7 @@ final class UpgradeCheck
             "FleetDispatch Server {$r['serverVersion']} 升級預檢（只讀取，沒有修改任何資料）",
             '資料表版本：' . ($r['schemaVersion'] ?? '（沒有）') . " → {$r['targetSchemaVersion']}",
             "資料：{$r['counts']['records']} 筆，裝置 {$r['counts']['devices']} 台，稽核 {$r['counts']['audit']} 筆，修改歷史 {$r['counts']['history']} 筆",
-            $r['pending'] !== [] ? '啟動新版本時會執行：' : '不需要遷移資料表。',
+            $r['pending'] !== [] ? '啟動新版本時會執行：' : ($r['schemaVersion'] === null ? '第一次啟動時會建立或補齊資料表。' : '不需要遷移資料表。'),
         ];
         foreach ($r['pending'] as $p) {
             $lines[] = "  版本 {$p['to']}：{$p['description']}";

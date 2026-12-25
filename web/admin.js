@@ -255,7 +255,10 @@
       audit: () => (typeof p.count === 'number' ? `${fmtNum(p.count, 0)} 筆` : ''),
       pairingCode: () => [ROLE[p.role] || p.role, p.label, p.driverBinding && p.driverBinding.driverName ? `綁定 ${p.driverBinding.driverName}` : null,
         typeof p.expiresAt === 'number' ? `到 ${fmtTime(p.expiresAt)}` : null].filter((v) => typeof v === 'string' && v !== '').join('・'),
-      server: () => (typeof p.from === 'string' && typeof p.to === 'string' ? `${p.from} → ${p.to}` : ''),
+      server: () => [typeof p.from === 'string' && typeof p.to === 'string' ? `${p.from} → ${p.to}` : null,
+        typeof p.from === 'number' && typeof p.to === 'number' ? `資料表版本 ${p.from} → ${p.to}` : null, p.file,
+        typeof p.count === 'number' ? `${p.count} 位管理員` : null, typeof p.codes === 'number' && p.codes > 0 ? `刪除 ${p.codes} 組未使用的配對碼` : null]
+        .filter((v) => typeof v === 'string' && v !== '').join('・'),
       vehicle: () => pick('plateNumber', 'brand'),
       driver: () => pick('name'),
       trip: () => pick('vehiclePlateNumber', 'driver', 'origin'),
@@ -809,6 +812,7 @@
   async function renderRoute() {
     stopTimers();
     closeDialog();
+    for (const dlg of askDialogs) dlg.close();
     refreshPendingBadge();
     const { parts, query } = parseHash();
     let route = parts[0] || 'overview';
@@ -838,13 +842,16 @@
         n.scrollLeft += a.getBoundingClientRect().left - n.getBoundingClientRect().left - (n.clientWidth - a.offsetWidth) / 2;
       } else a.removeAttribute('aria-current');
     }
-    const panel = document.getElementById('panel');
-    if (!panel) return;
+    const shown = document.getElementById('panel');
+    if (!shown) return;
+    // 每次換畫面都用新的容器：較慢的上一個畫面完成時只會寫到已經移除的容器，不會蓋掉現在的畫面
+    const panel = h('main', { id: 'panel', tabindex: '-1' });
+    shown.replaceWith(panel);
     clear(panel).append(h('p', { class: 'skeleton', role: 'status', text: '載入中…' }));
     try {
       await ensureSchema();
       await run(panel);
-      if (parts[0] === 'r') panel.focus({ preventScroll: true });
+      if (parts[0] === 'r' && panel.isConnected) panel.focus({ preventScroll: true });
     } catch (e) {
       if (e && e.status === 401) return;
       clear(panel).append(banner('error', '載入失敗', e && e.message ? e.message : String(e),
@@ -1399,12 +1406,15 @@
       btn.addEventListener('click', async () => {
         if (!pii && !window.confirm('要顯示駕駛人的電話、證號與備註嗎？這次查看會記在稽核紀錄。')) return;
         pii = !pii;
-        btn.textContent = pii ? '遮蔽個資' : '顯示個資';
+        btn.disabled = true;
         try {
           await load(true);
         } catch (e) {
+          pii = !pii; // 沒有通過再驗證或載入失敗：維持原本的顯示
           if (e.status !== 401) toast(e.message);
         }
+        btn.disabled = false;
+        btn.textContent = pii ? '遮蔽個資' : '顯示個資';
       });
       tools.push(h('span', { class: 'muted small', text: '駕駛人的電話、證號、備註預設遮蔽。' }), btn);
     }
@@ -1486,7 +1496,9 @@
 
   let openDialogEl = null;
 
+  /** 還沒確認保存的恢復碼（data-keep）不會因為換頁或其他動作關閉：關閉後就無法再查看。 */
   function closeDialog() {
+    if (openDialogEl && openDialogEl.dataset.keep) return;
     if (openDialogEl) {
       try {
         openDialogEl.close();
@@ -1534,6 +1546,7 @@
    * 要求輸入驗證碼的對話框（獨立於其他對話框，不會把下面的關掉）。`submit(body)` 成功時關閉並回傳 true，取消時 false；
    * 主機拒絕時留在對話框顯示原因。
    */
+  const askDialogs = new Set();
   function askCode(title, text, okLabel, submit, danger = false) {
     return new Promise((resolve) => {
       const field = codeField('verify-code');
@@ -1543,7 +1556,9 @@
       const form = h('form', { class: 'stack', novalidate: true }, h('p', { text }), field.node, status, h('div', { class: 'row' }, ok, cancel));
       const dlg = h('dialog', { 'aria-label': title }, h('div', { class: 'dlg' }, h('h2', { text: title }), form));
       let done = false;
+      askDialogs.add(dlg);
       dlg.addEventListener('close', () => {
+        askDialogs.delete(dlg);
         dlg.remove();
         resolve(done);
       });
@@ -1604,7 +1619,14 @@
   function showRecoveryCodes(codes) {
     const text = `FleetDispatch Server 恢復碼\n主機：${state.info.name}\n產生時間：${fmtTime(Date.now())}\n每組只能用一次。\n\n${codes.join('\n')}\n`;
     const close = h('button', { class: 'btn', type: 'button', text: '完成', disabled: true, onclick: () => closeDialog() });
-    const saved = h('input', { type: 'checkbox', id: 'codes-saved', onchange: (ev) => { close.disabled = !ev.currentTarget.checked; } });
+    const leaving = (ev) => ev.preventDefault();
+    const keep = (on) => {
+      close.disabled = on;
+      if (on) dlg.dataset.keep = '1';
+      else delete dlg.dataset.keep;
+      window[on ? 'addEventListener' : 'removeEventListener']('beforeunload', leaving);
+    };
+    const saved = h('input', { type: 'checkbox', id: 'codes-saved', onchange: (ev) => keep(!ev.currentTarget.checked) });
     const download = () => {
       const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
       const a = h('a', { href: url, download: 'FleetDispatch-recovery-codes.txt' });
@@ -1620,6 +1642,7 @@
       h('label', { class: 'check', for: 'codes-saved' }, saved, h('span', { text: '我已經保存恢復碼' })),
       h('div', { class: 'row' }, close));
     dlg.addEventListener('cancel', (ev) => { if (!saved.checked) ev.preventDefault(); });
+    keep(true);
     return new Promise((r) => dlg.addEventListener('close', r));
   }
 
@@ -2230,6 +2253,7 @@
     await render();
     clear(panel).append(card('即時位置', '出車中的車輛最近一次回報的位置，每 20 秒自動更新；回車後或 30 分鐘沒有回報就會移除。',
       h('div', { class: 'row end' }, refreshButton()), host));
+    if (!panel.isConnected) return;
     timers.push(setInterval(() => {
       if (document.visibilityState === 'visible') render().catch(() => {});
     }, 20000));
@@ -2405,11 +2429,12 @@
 
   /** 稽核紀錄可以篩選的動作（1.3.0）：[值, 標題]，值是 `<種類>:<動作>`。 */
   const AUDIT_ACTIONS = [
-    [':create', '新增資料'], [':update', '修改資料'], [':delete', '刪除資料'], [':view-pii', '查看個資'],
+    ['data:create', '新增資料'], ['data:update', '修改資料'], ['data:delete', '刪除資料'], [':view-pii', '查看個資'],
     ['device:web-login', '登入網頁管理'], ['device:pair', '配對裝置'], ['device:update', '變更角色或綁定'], ['device:revoke', '解除配對'],
     ['device:unpair', '自行解除配對（登出）'], ['device:web-revoke', '撤銷網頁登入'], ['device:web-revoke-all', '撤銷其他網頁登入'],
     ['pairingCode:create', '建立配對碼'], ['pairingCode:delete', '撤銷配對碼'], ['server:rename', '變更主機名稱'], ['audit:export', '匯出稽核紀錄'],
-    ['device:denied', '權限不足的請求'], ['report:export', '匯出報表'], ['totp:enable', '啟用兩步驟驗證'], ['totp:disable', '停用兩步驟驗證'],
+    ['server:upgrade', '升級資料表'], ['server:backup', '備份資料庫'], ['server:restore', '還原資料庫'], ['server:reset-admins', '以維護指令撤銷所有管理員'],
+    ['device:web-upgrade', '網頁登入改用 Cookie'], ['device:denied', '權限不足的請求'], ['report:export', '匯出報表'], ['totp:enable', '啟用兩步驟驗證'], ['totp:disable', '停用兩步驟驗證'],
     ['totp:create', '新增驗證器'], ['totp:delete', '移除驗證器'], ['totp:recovery-new', '重新產生恢復碼'], ['totp:verify', '重新驗證'],
   ];
 
@@ -2677,12 +2702,14 @@
         name.focus();
         return;
       }
+      add.disabled = true;
       try {
         if (s.enabled && !s.suspended) await askCode('新增驗證器', '請先以現有的驗證器確認。', '下一步', (body) => enroll(label, body));
         else await enroll(label, {});
       } catch (e) {
         if (e.status !== 401) toast(e.message);
       }
+      add.disabled = false;
     });
 
     const state2 = s.suspended ? h('span', { class: 'chip warn', text: '已暫停' }) : s.enabled ? h('span', { class: 'chip ok', text: '已啟用' }) : h('span', { class: 'chip', text: '未啟用' });

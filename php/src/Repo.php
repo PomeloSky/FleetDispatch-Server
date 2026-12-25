@@ -248,14 +248,28 @@ final class Repo
         return ['count' => (int) ($r['n'] ?? 0), 'oldest' => self::nint($r['oldest'] ?? null)];
     }
 
-    public function addAttempt(string $key, int $now): void
+    /** 通過之後刪除這一次先登記的嘗試（不算失敗）。 */
+    public function releaseAttempt(string $key, int $at): void
     {
-        $this->db->run('INSERT INTO fd_attempts (ip, at) VALUES (?, ?)', [$key, $now]);
+        $id = $this->db->driver === 'sqlite' ? 'rowid' : 'id';
+        $row = $this->db->value("SELECT {$id} FROM fd_attempts WHERE ip = ? AND at = ? LIMIT 1", [$key, $at]);
+        if ($row !== null) {
+            $this->db->run("DELETE FROM fd_attempts WHERE {$id} = ?", [(int) $row]);
+        }
     }
 
-    public function clearAttempts(string $key): void
+    /**
+     * 通過之後重新計算次數：刪除這一次先登記的嘗試（$at；沒有登記時是 null），之前失敗的換一個鍵保留，
+     * 主機健康的「24 小時登入失敗」才是完整的次數。
+     */
+    public function settleAttempts(string $key, ?int $at): void
     {
-        $this->db->run('DELETE FROM fd_attempts WHERE ip = ?', [$key]);
+        $this->db->transaction(function () use ($key, $at): void {
+            if ($at !== null) {
+                $this->releaseAttempt($key, $at);
+            }
+            $this->db->run('UPDATE fd_attempts SET ip = ? WHERE ip = ?', [$key . 'past', $key]);
+        });
     }
 
     // ───────── 兩步驟驗證（1.3.0） ─────────
@@ -794,7 +808,7 @@ final class Repo
     /** 內容不是合法 JSON 的有效資料（正常情況是 0）。 */
     public function corruptRecords(): int
     {
-        return (int) $this->db->value('SELECT COUNT(*) FROM fd_records WHERE deleted = 0 AND (payload IS NULL OR json_valid(payload) = 0)');
+        return $this->db->corruptRecords();
     }
 
     /**
@@ -807,7 +821,7 @@ final class Repo
         $marks = implode(', ', array_fill(0, count($entities), '?'));
         return (int) $this->db->value(
             "SELECT COUNT(*) FROM fd_records r WHERE r.deleted = 0 AND r.entity IN ({$marks}) AND r.vehicle_plate IS NOT NULL AND r.vehicle_plate != ''
-               AND NOT EXISTS (SELECT 1 FROM fd_records v WHERE v.entity = 'vehicle' AND v.deleted = 0 AND v.vehicle_plate = r.vehicle_plate)",
+               AND r.vehicle_plate NOT IN (SELECT v.vehicle_plate FROM fd_records v WHERE v.entity = 'vehicle' AND v.deleted = 0 AND v.vehicle_plate IS NOT NULL)",
             $entities,
         );
     }
@@ -845,6 +859,11 @@ final class Repo
     {
         $where = [];
         $params = [];
+        if ($f['entity'] === 'data') {
+            // `data`：派車資料的修改（不含裝置、配對碼、主機等管理操作）
+            $where[] = "entity IN ('" . implode("', '", Rules::ENTITIES) . "')";
+            $f['entity'] = null;
+        }
         foreach ([
             'id < ?' => $before, 'at >= ?' => $f['from'], 'at < ?' => $f['to'], 'device_id = ?' => $f['deviceId'], 'entity = ?' => $f['entity'],
             'entity_id = ?' => $f['entityId'], 'operation = ?' => $f['operation'], 'outcome = ?' => $f['outcome'],

@@ -58,10 +58,10 @@ export const VARIANTS = {
   mysql: { driver: 'mysql', access: mysqlAccess, start: (dir, port, { php } = {}) => startPhp(dir, port, `['dsn' => '${DSN}', 'user' => '${MYSQL.user}', 'password' => '${MYSQL.password}']`, 1, php) },
 };
 /** 寫好 config.php（$extra 是其他設定的 PHP 原始碼），以 PHP 內建伺服器啟動。 */
-export function startPhp(dir, port, db, workers = 1, extra = '') {
+export function startPhp(dir, port, db, workers = 1, extra = '', app = 'php') {
   const config = join(dir, 'config.php');
   writeFileSync(config, `<?php\nreturn ['setup_token' => '${SETUP}', 'db' => ${db}, 'admin_path' => '/admin', ${extra}];\n`);
-  return spawn('php', ['-S', `127.0.0.1:${port}`, 'php/public/index.php'], { env: { ...process.env, FD_PHP_CONFIG: config, ...(workers > 1 ? { PHP_CLI_SERVER_WORKERS: String(workers) } : {}) },
+  return spawn('php', ['-S', `127.0.0.1:${port}`, `${app}/public/index.php`], { env: { ...process.env, FD_PHP_CONFIG: config, ...(workers > 1 ? { PHP_CLI_SERVER_WORKERS: String(workers) } : {}) },
     // 多個工作程序時自成一個程序群組：PHP 8.1 結束主程序時不會一起結束工作程序，要整組停止
     stdio: ['ignore', 'pipe', 'pipe'], detached: workers > 1,
   });
@@ -70,7 +70,7 @@ export function startPhp(dir, port, db, workers = 1, extra = '') {
 /** 啟動主機並執行 fn(call, info, log, raw)；options：env（Node 的環境變數）、php（config.php 的其他設定）、status（預期 info 回的狀態，預設 200）。 */
 export async function withServer(variant, dir, fn, options = {}) {
   const port = 21000 + Math.floor(Math.random() * 400);
-  const child = VARIANTS[variant].start(dir, port, options);
+  const child = options.start ? options.start(dir, port) : VARIANTS[variant].start(dir, port, options);
   let log = '';
   child.stdout.on('data', (d) => (log += d));
   child.stderr.on('data', (d) => (log += d));
@@ -81,11 +81,11 @@ export async function withServer(variant, dir, fn, options = {}) {
     const text = await res.text();
     return { status: res.status, json: text ? JSON.parse(text) : null };
   };
-  /** 可以自訂 Host 等標頭的 GET。 */
-  const raw = (path, headers) => new Promise((resolve, reject) => {
-    request({ host: '127.0.0.1', port, path: `/api/v1/${path}`, headers }, (res) => {
+  /** 可以自訂 Host 等標頭的 GET；text 是 true 時回傳原文（../../ 開頭是 API 以外的網址）。 */
+  const raw = (path, headers, plain = false) => new Promise((resolve, reject) => {
+    request({ host: '127.0.0.1', port, path: path.startsWith('../../') ? path.slice(5) : `/api/v1/${path}`, headers }, (res) => {
       let text = '';
-      res.setEncoding('utf8').on('data', (d) => (text += d)).on('end', () => resolve({ status: res.statusCode, json: text ? JSON.parse(text) : null }));
+      res.setEncoding('utf8').on('data', (d) => (text += d)).on('end', () => resolve({ status: res.statusCode, ...(plain ? { text } : { json: text ? JSON.parse(text) : null }) }));
     }).on('error', reject).end();
   });
   try {

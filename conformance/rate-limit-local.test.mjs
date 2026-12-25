@@ -75,10 +75,13 @@ for (const [variant, start] of Object.entries(VARIANTS)) {
       assert.equal(await attempt('::ffff:198.51.100.7'), 429);
       assert.equal(await attempt('198.51.100.8'), 401);
 
+      // 不是 IP 的值不會與程式自己的鍵相同
+      assert.equal(await attempt('totp:'), 401);
+
       const db = new DatabaseSync(join(dir, 'fleetdispatch.sqlite'), { readOnly: true, timeout: 5000 });
       const keys = db.prepare('SELECT DISTINCT ip FROM fd_attempts ORDER BY ip').all().map((r) => r.ip);
       db.close();
-      assert.deepEqual(keys, ['198.51.100.7', '198.51.100.8', '2001:db8:1:2::/64', '2001:db8:1:3::/64']);
+      assert.deepEqual(keys, ['198.51.100.7', '198.51.100.8', '2001:db8:1:2::/64', '2001:db8:1:3::/64', '?totp:']);
     } catch (e) {
       console.error(log);
       throw e;

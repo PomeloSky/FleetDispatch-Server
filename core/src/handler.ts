@@ -19,7 +19,7 @@ import {
   MAX_AUTHENTICATORS, MAX_TOTP_FAILURES, newRecoveryCode, newTotpSecret, normalizeTotp, REAUTH_MS, RECOVERY_CODES, TOTP_PENDING_MS, totpStep, totpUri,
 } from './totp.ts';
 import { SERVER_VERSION } from './version.ts';
-import { acceptsHtml, adminResponse, homeResponse, isHome, matchAdmin } from './web.ts';
+import { acceptsHtml, adminResponse, homeResponse, httpsOnlyResponse, isHome, matchAdmin } from './web.ts';
 import {
   CSRF_HEADER, WEB_SESSION_LIFETIME, WEB_TOUCH_INTERVAL_MS, clearSessionCookie, crossSite, csrfToken, isJsonContent, isSecureRequest,
   readSessionCookie, sessionCookie, webExpiry, webSessionKind,
@@ -39,7 +39,7 @@ const MAX_FAILED_AUDIT = 20;
 /** 被拒絕的請求的稽核紀錄每台裝置每小時最多幾筆。 */
 const MAX_DENIED_AUDIT = 20;
 /** 驗證碼的嘗試次數在 fd_attempts 的鍵（不是 IP，不會與來源混淆）。 */
-const TOTP_KEY = 'totp';
+const TOTP_KEY = 'totp:';
 
 /** 通過的第二步：驗證碼或恢復碼。 */
 type Factor = 'totp' | 'recovery';
@@ -187,11 +187,15 @@ export function apiPath(pathname: string): string | null {
   return null;
 }
 
-async function readJson(request: Request): Promise<Record<string, unknown>> {
-  const declared = Number(request.headers.get('Content-Length') ?? '0');
-  if (declared > LIMITS.maxBodyBytes) throw new ApiError(413, 'payload_too_large', '請求本體超過 5 MB');
+/** 請求的本體；超過上限時是 null（驗證權杖之後才回報）。 */
+async function readBody(request: Request): Promise<string | null> {
+  if (Number(request.headers.get('Content-Length') ?? '0') > LIMITS.maxBodyBytes) return null;
   const text = await request.text();
-  if (new TextEncoder().encode(text).length > LIMITS.maxBodyBytes) throw new ApiError(413, 'payload_too_large', '請求本體超過 5 MB');
+  return new TextEncoder().encode(text).length > LIMITS.maxBodyBytes ? null : text;
+}
+
+function parseBody(text: string | null): Record<string, unknown> {
+  if (text === null) throw new ApiError(413, 'payload_too_large', '請求本體超過 5 MB');
   // 巢狀層數與 PHP 版相同（docs/security-review.md §4.7）
   if (!withinJsonNesting(text, MAX_JSON_NESTING)) throw badRequest('請求本體不是合法的 JSON');
   try {
@@ -271,6 +275,7 @@ export class Api {
       if (method === 'GET' || method === 'HEAD') {
         if (this.config.adminPath !== null) {
           const hit = matchAdmin(url.pathname, this.config.adminPath);
+          if (hit && this.config.requireHttps && !isSecureRequest(request)) return httpsOnlyResponse(method);
           if (hit) return adminResponse(hit.kind, hit.base, this.config.adminPath, method);
         }
         if (path === null && isHome(url.pathname)) return homeResponse(200, method);
@@ -299,14 +304,16 @@ export class Api {
     if (is('GET', 'info')) return json(await this.info());
     // 1.3.0：設定為只接受 HTTPS 時，連線資訊以外的端點都不處理（docs/deployment-security.md §1）
     if (this.config.requireHttps && !isSecureRequest(request)) throw new ApiError(403, 'https_required', '這台主機只接受 HTTPS 連線，請改用 https:// 的網址');
-    if (is('POST', 'pair')) return json(await this.pair(await readJson(request)));
+    // 先收完本體再驗證權杖：權限以處理當時為準，不受本體傳送多久影響
+    const body = m === 'GET' || m === 'HEAD' ? '' : await readBody(request);
+    if (is('POST', 'pair')) return json(await this.pair(parseBody(body)));
     if (is('POST', 'web/login')) {
       requireWebRequest(request);
-      return this.webLogin(request, await readJson(request));
+      return this.webLogin(request, parseBody(body));
     }
     if (is('POST', 'web/upgrade')) {
       requireWebRequest(request);
-      return this.webUpgrade(request, await readJson(request));
+      return this.webUpgrade(request, parseBody(body));
     }
 
     // 以下需要權杖（App：Authorization 標頭；網頁管理：登入 Cookie）。
@@ -321,18 +328,18 @@ export class Api {
     if (is('POST', 'unpair')) return this.unpairSelf(request, session);
     if (is('GET', 'snapshot')) return json(await this.snapshot(session));
     if (is('GET', 'changes')) return json(await this.changes(session, url));
-    if (is('POST', 'events')) return json(await this.events(session, await readJson(request)));
-    if (is('POST', 'locations')) return this.postLocation(session, await readJson(request));
+    if (is('POST', 'events')) return json(await this.events(session, parseBody(body)));
+    if (is('POST', 'locations')) return this.postLocation(session, parseBody(body));
     if (is('GET', 'locations')) return json(await this.locations(session));
 
     if (seg[0] === 'admin') {
       if (is('GET', 'admin/devices')) return json({ devices: (await this.repo.listDevices()).map(deviceJson) });
-      if (is('PATCH', 'admin/devices/*')) return json(await this.patchDevice(session, seg[2], await readJson(request)));
+      if (is('PATCH', 'admin/devices/*')) return json(await this.patchDevice(session, seg[2], parseBody(body)));
       if (is('DELETE', 'admin/devices/*')) return this.deleteDevice(session, seg[2]);
-      if (is('POST', 'admin/pairing-codes')) return json(await this.createCode(session, await readJson(request)));
+      if (is('POST', 'admin/pairing-codes')) return json(await this.createCode(session, parseBody(body)));
       if (is('GET', 'admin/pairing-codes')) return json(await this.listCodes());
       if (is('DELETE', 'admin/pairing-codes/*')) return this.deleteCode(session, seg[2]);
-      if (is('PATCH', 'admin/server')) return json(await this.rename(session, await readJson(request)));
+      if (is('PATCH', 'admin/server')) return json(await this.rename(session, parseBody(body)));
       if (is('GET', 'admin/audit')) return json(await this.audit(url));
       if (is('GET', 'admin/history')) return json(await this.history(session, url));
       if (is('GET', 'admin/web-sessions')) return json(await webSessions(this.repo, session));
@@ -343,23 +350,23 @@ export class Api {
         return noContent();
       }
       if (is('GET', 'admin/totp')) return json(await this.totpStatus(session));
-      if (is('POST', 'admin/totp/verify')) return json(await this.totpVerify(session, await readJson(request)));
-      if (is('POST', 'admin/totp/authenticators')) return json(await this.totpEnroll(session, await readJson(request)));
-      if (is('POST', 'admin/totp/authenticators/*/confirm')) return json(await this.totpConfirm(session, seg[3], await readJson(request)));
-      if (is('POST', 'admin/totp/authenticators/*/remove')) return json(await this.totpRemove(session, seg[3], await readJson(request)));
-      if (is('POST', 'admin/totp/recovery-codes')) return json(await this.totpRecoveryCodes(session, await readJson(request)));
-      if (is('POST', 'admin/totp/disable')) return json(await this.totpDisable(session, await readJson(request)));
+      if (is('POST', 'admin/totp/verify')) return json(await this.totpVerify(session, parseBody(body)));
+      if (is('POST', 'admin/totp/authenticators')) return json(await this.totpEnroll(session, parseBody(body)));
+      if (is('POST', 'admin/totp/authenticators/*/confirm')) return json(await this.totpConfirm(session, seg[3], parseBody(body)));
+      if (is('POST', 'admin/totp/authenticators/*/remove')) return json(await this.totpRemove(session, seg[3], parseBody(body)));
+      if (is('POST', 'admin/totp/recovery-codes')) return json(await this.totpRecoveryCodes(session, parseBody(body)));
+      if (is('POST', 'admin/totp/disable')) return json(await this.totpDisable(session, parseBody(body)));
       if (is('GET', 'admin/audit/export')) return this.exportAudit(session, url);
       if (is('GET', 'admin/health')) return json(await health(this.repo, this.config, request));
       const admin = new AdminApi(this.repo, session);
       if (is('GET', 'admin/schema')) return json(admin.schema());
       if (is('GET', 'admin/records')) return json(await admin.list(url));
       if (is('GET', 'admin/records/*/*')) return json(await admin.detail(seg[2], seg[3]));
-      if (is('PATCH', 'admin/records/*/*')) return json(await admin.edit(seg[2], seg[3], await readJson(request)));
+      if (is('PATCH', 'admin/records/*/*')) return json(await admin.edit(seg[2], seg[3], parseBody(body)));
       if (is('GET', 'admin/records/*/*/impact')) return json(await admin.impact(seg[2], seg[3]));
-      if (is('POST', 'admin/records/*/*/delete')) return json(await admin.remove(seg[2], seg[3], await readJson(request)));
-      if (is('POST', 'admin/requests/*/approve')) return json(await admin.decide(seg[2], 'approve', await readJson(request)));
-      if (is('POST', 'admin/requests/*/reject')) return json(await admin.decide(seg[2], 'reject', await readJson(request)));
+      if (is('POST', 'admin/records/*/*/delete')) return json(await admin.remove(seg[2], seg[3], parseBody(body)));
+      if (is('POST', 'admin/requests/*/approve')) return json(await admin.decide(seg[2], 'approve', parseBody(body)));
+      if (is('POST', 'admin/requests/*/reject')) return json(await admin.decide(seg[2], 'reject', parseBody(body)));
       if (is('GET', 'admin/reports/summary')) return json(await admin.reportSummary(url));
       if (is('GET', 'admin/reports/export')) {
         await this.requireRecent(session);
@@ -512,8 +519,11 @@ export class Api {
   /** 同一個來源 15 分鐘內失敗太多次時回 429。 */
   private async checkFailureLimit(now: number): Promise<void> {
     const f = await this.repo.failures(this.ip, now - ATTEMPT_WINDOW_MS);
-    if (f.count < MAX_FAILURES) return;
-    const retry = Math.max(1, Math.ceil(((f.oldest ?? now) + ATTEMPT_WINDOW_MS - now) / 1000));
+    if (f.count >= MAX_FAILURES) this.tooMany(f.oldest, now);
+  }
+
+  private tooMany(oldest: number | null, now: number): never {
+    const retry = Math.max(1, Math.ceil(((oldest ?? now) + ATTEMPT_WINDOW_MS - now) / 1000));
     throw new ApiError(429, 'rate_limited', '嘗試太多次，請稍後再試', retry);
   }
 
@@ -741,11 +751,12 @@ export class Api {
     if (!totp && !recovery) throw new ApiError(403, 'totp_required', TOTP_REQUIRED);
     const factor = recovery ? await this.checkRecoveryCode(recovery, now) : await this.checkTotp(totp!, now);
     if (factor) {
-      await this.repo.clearAttempts(TOTP_KEY);
+      await this.repo.settleAttempts(TOTP_KEY, factor === 'totp' ? now : null);
       return factor;
     }
     const entity = operation === 'verify' ? 'totp' : 'device';
-    if ((await this.repo.failuresSince(now - 3600 * 1000)) <= MAX_FAILED_AUDIT) {
+    // 驗證碼本身的次數限制已經夠嚴格，一律記錄；恢復碼與配對碼共用每小時的上限
+    if (!recovery || (await this.repo.failuresSince(now - 3600 * 1000)) <= MAX_FAILED_AUDIT) {
       await this.auditOp(actor, entity, '', operation, { reason: 'totp_invalid' }, 'failed');
     }
     throw new ApiError(403, 'totp_invalid', recovery ? '恢復碼錯誤或已經用過' : '驗證碼錯誤或已經用過，請等驗證器顯示下一組');
@@ -766,10 +777,13 @@ export class Api {
   }
 
   private async checkRecoveryCode(code: string, now: number): Promise<Factor | null> {
-    await this.checkFailureLimit(now);
-    if (await this.repo.useRecoveryCode(await sha256Hex(normalizePairingCode(code)), now)) return 'recovery';
-    await this.repo.recordFailure(this.ip, now);
-    return null;
+    // 與驗證碼相同：先登記一次嘗試再比對，同時送出很多請求時也不會超過次數
+    if (!(await this.repo.reserveAttempt(this.ip, now, ATTEMPT_WINDOW_MS, MAX_FAILURES))) {
+      this.tooMany((await this.repo.failures(this.ip, now - ATTEMPT_WINDOW_MS)).oldest, now);
+    }
+    if (!(await this.repo.useRecoveryCode(await sha256Hex(normalizePairingCode(code)), now))) return null;
+    await this.repo.releaseAttempt(this.ip, now);
+    return 'recovery';
   }
 
   /** 管理驗證器的操作：每次都要帶驗證碼或恢復碼。通過後記下時間。 */
@@ -1171,8 +1185,9 @@ export class Api {
     if (role !== 'driver') binding = null;
     if (role === 'admin' && d.role !== 'admin') await this.requireRecent(s);
     // 最後一位管理員的檢查在同一句 SQL（兩位管理員同時互相降級時不會一個都不剩）
-    const codes = await this.repo.updateDevice(id, role, binding, nowMs());
+    const codes = await this.repo.updateDevice(id, role, binding, nowMs(), s.deviceId);
     if (codes === null) {
+      await this.requireCallerAdmin(s);
       return this.refuseLastAdmin(s, id, 'update', '最後一位可以使用的管理員不能降級');
     }
     const before = bindingOf(d);
@@ -1184,6 +1199,11 @@ export class Api {
     return deviceJson((await this.repo.deviceById(id))!);
   }
 
+  /** 寫入沒有成功時確認是不是呼叫者在處理期間被撤銷或降級。 */
+  private async requireCallerAdmin(s: Session): Promise<void> {
+    if (!(await this.repo.isUsableAdmin(s.deviceId, nowMs()))) throw new ApiError(401, 'unauthorized', '權杖無效或已過期，請重新配對');
+  }
+
   private async deleteDevice(s: Session, rawId: string): Promise<Response> {
     const id = normalizeUuid(rawId);
     if (!id) throw badRequest('裝置 ID 必須是 UUID');
@@ -1193,6 +1213,10 @@ export class Api {
       const codes = await this.repo.revokeByAdmin(id, nowMs());
       if (codes === null) return this.refuseLastAdmin(s, id, 'revoke', '最後一位可以使用的管理員不能解除配對');
       await this.auditOp(s, 'device', id, 'revoke', { name: d.name, role: d.role, platform: d.platform, ...codesNote(codes) });
+    } else {
+      // 自己登出的裝置留下的配對碼（docs/authorization.md §5）：管理員撤銷時一併刪除
+      const codes = await this.repo.dropCodesOf(id, nowMs());
+      if (codes > 0) await this.auditOp(s, 'device', id, 'revoke', { name: d.name, role: d.role, platform: d.platform, codes });
     }
     return noContent();
   }
@@ -1214,7 +1238,7 @@ export class Api {
     const code = newPairingCode();
     const id = crypto.randomUUID().toUpperCase();
     const expiresAt = now + ttl * 60 * 1000;
-    await this.repo.createCode({
+    const created = await this.repo.createCode({
       id,
       code_hash: await sha256Hex(normalizePairingCode(code)),
       role,
@@ -1225,6 +1249,7 @@ export class Api {
       created_at: now,
       expires_at: expiresAt,
     });
+    if (!created) await this.requireCallerAdmin(s);
     await this.auditOp(s, 'pairingCode', id, 'create', { role, driverBinding: binding, label, expiresAt });
     return { id, code, role, driverBinding: binding, label, expiresAt };
   }

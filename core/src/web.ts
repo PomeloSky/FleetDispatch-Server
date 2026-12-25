@@ -108,6 +108,13 @@ export function homeResponse(status: 200 | 404, method: string): Response {
   });
 }
 
+/** 只接受 HTTPS 的主機（1.3.0）收到沒有加密的管理頁請求：只回說明，不提供登入頁。不自動轉址，避免反向代理設定不完整時無限轉址。 */
+export function httpsOnlyResponse(method: string): Response {
+  return new Response(method === 'HEAD' ? null : '這台主機只接受 HTTPS 連線，請改用 https:// 的網址。\n', {
+    status: 403, headers: { ...COMMON_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' },
+  });
+}
+
 export function adminResponse(kind: 'page' | 'script', base: string, adminPath: string, method: string): Response {
   const head = method === 'HEAD';
   if (kind === 'script') {
