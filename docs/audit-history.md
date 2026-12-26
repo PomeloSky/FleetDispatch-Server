@@ -72,7 +72,7 @@
 | `device` | `denied` | 送出請求的裝置 | `route`（端點的樣式）、`reason`（`role`、`scope`、`csrf`）；結果是 `failed` |
 | `audit` | `export` | （空） | `count`、`filter`（匯出的條件） |
 
-啟用兩步驟驗證之後，`pair` 與 `web-login` 的摘要另有 `factor`；第二步錯誤時的 `reason` 是 `totp_invalid`。不記密鑰、驗證碼與恢復碼。
+啟用兩步驟驗證之後，`pair` 與 `web-login` 的摘要另有 `factor`；第二步錯誤時的 `reason` 是 `totp_invalid`；配對碼正確、還沒有帶第二步時是 `totp_required`（網頁登入先檢查配對碼再要求驗證碼，所以平常登入也會有一筆，之後才是成功的那一筆）。不記密鑰、驗證碼與恢復碼。
 撤銷裝置、撤銷網頁登入或降級管理員時，一併刪除的配對碼數量記在 `codes`（沒有時不寫）。
 
 每一筆都有結果（`outcome`）：`ok` 或 `failed`。失敗的登入與配對、被「最後一位管理員」擋下的操作記為 `failed`，摘要是 `{"reason"}`；不記輸入的碼與來源 IP，

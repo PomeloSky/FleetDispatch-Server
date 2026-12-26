@@ -80,6 +80,7 @@ final class Db
             }
             if ($sqlite) {
                 self::prepareSqliteDir(substr($dsn, strlen('sqlite:')));
+                self::keepPrivate(substr($dsn, strlen('sqlite:')));
                 $options[\PDO::ATTR_TIMEOUT] = 5;
                 $pdo = new \PDO($dsn, null, null, $options);
                 $pdo->exec('PRAGMA busy_timeout = 5000');
@@ -134,6 +135,49 @@ final class Db
         if (!is_file($dir . '/index.html')) {
             @file_put_contents($dir . '/index.html', '');
         }
+    }
+
+    /**
+     * 資料庫、-wal、-shm 與升級前的備份只有執行 PHP 的帳號可以讀寫（0600；1.3.0）。還沒有資料庫時先建立空的檔案，
+     * 之後 SQLite 建立的 -wal、-shm 與它的權限相同。不能修改時（不是擁有者、檔案系統不支援）只寫進日誌、每天最多一次，主機照常執行。
+     */
+    public static function keepPrivate(string $path): void
+    {
+        if ($path === '' || $path === ':memory:' || str_starts_with($path, 'file:') || PHP_OS_FAMILY === 'Windows') {
+            return;
+        }
+        if (!file_exists($path)) {
+            $new = @fopen($path, 'x');
+            if ($new !== false) {
+                fclose($new);
+                @chmod($path, 0600);
+            }
+            return;
+        }
+        if (self::isPrivate($path)) {
+            return;
+        }
+        $name = basename($path);
+        foreach (@scandir(dirname($path)) ?: [] as $f) {
+            $file = dirname($path) . '/' . $f;
+            if (is_file($file) && !is_link($file) && ($f === "{$name}-wal" || $f === "{$name}-shm" || str_starts_with($f, "{$name}.before-v"))) {
+                @chmod($file, 0600);
+            }
+        }
+        // 資料庫檔案最後才改：中途停止時，下一個請求會再處理一次
+        @chmod($path, 0600);
+        clearstatcache(true, $path);
+        $marker = $path . '.permissions-warning';
+        if (!self::isPrivate($path) && (!is_file($marker) || time() - (int) @filemtime($marker) > 86400)) {
+            @touch($marker);
+            error_log("[fleetdispatch-server] 警告：不能限制 {$path} 的權限，主機上的其他帳號可能讀得到；請確認檔案的擁有者與檔案系統（docs/deployment-security.md §5）");
+        }
+    }
+
+    private static function isPrivate(string $path): bool
+    {
+        $mode = @fileperms($path);
+        return $mode === false || ($mode & 0077) === 0;
     }
 
     // ───────── 查詢 ─────────
@@ -747,6 +791,7 @@ final class Db
         // 先寫到唯一的暫存檔名，完成後才改成 .bak：中斷時不會留下看起來完整的備份
         $partial = $target . '.' . bin2hex(random_bytes(6)) . '.tmp';
         try {
+            self::keepPrivate($partial); // 先建立只有自己能讀的空檔案
             $this->pdo->exec('VACUUM INTO ' . $this->pdo->quote($partial));
             if (!@rename($partial, $target)) {
                 throw new SetupError('無法建立升級前的備份（請檢查資料庫所在資料夾的權限）');

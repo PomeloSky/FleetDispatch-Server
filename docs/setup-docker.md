@@ -135,7 +135,7 @@ server {
   docker compose cp fleetdispatch:/data/backups ./fleetdispatch-backups
   ```
 
-  可以用排程（cron、Synology 的「任務排程表」）每天執行。
+  可以用排程（cron、Synology 的「任務排程表」）每天執行。備份檔與資料庫只有容器的使用者（UID 1000）可以讀寫；掛載自己的資料夾時，在主機上直接複製需要 `sudo`。
 
 - 還原（主機必須先停止；原本的資料庫會另存為 `fleetdispatch.before-restore-*.sqlite`）：
 
@@ -190,6 +190,7 @@ docker compose up -d
 | 「嘗試太多次，請稍後再試」 | 同一個 IP 在 15 分鐘內配對失敗 10 次，等 15 分鐘。放在反向代理後面卻沒有設 `FD_TRUST_PROXY=1` 時，所有裝置會被當成同一個 IP |
 | 「此裝置已被解除配對」 | 管理員解除了這台裝置，或權杖 90 天未使用而過期；請管理員建立新的配對碼重新連線 |
 | 容器一直重啟 | `docker compose logs fleetdispatch` 查看；`FD_SETUP_TOKEN` 少於 16 個字元、或同時設定 `FD_SETUP_TOKEN` 與 `FD_SETUP_TOKEN_FILE` 時主機不會啟動 |
+| 日誌顯示「不能限制…的權限」 | 主機照常執行，但其他帳號可能讀得到資料庫與備份：掛載的資料夾由其他使用者建立時執行 `sudo chown -R 1000:1000 ./data`；檔案系統不支援權限時見 [deployment-security.md](deployment-security.md) §5 |
 | 啟動紀錄顯示資料夾不能寫入（`EACCES`、`unable to open database file`） | 把 `/data` 改成掛載自己的資料夾（例如 `./data:/data`）時，資料夾要讓容器的使用者（UID 1000）寫入：在主機上執行 `sudo chown -R 1000:1000 ./data`，或在 `compose.yaml` 加上 `user: "<你的 UID>:<GID>"` |
 | 打開網頁管理的網址卻看到 App 介紹（首頁） | 網址與 `FD_ADMIN_PATH` 不同（大小寫也要相同），或設成了 `off`；改了 `compose.yaml` 之後要 `docker compose up -d` 重新建立容器。啟動紀錄（`docker compose logs fleetdispatch`）會顯示目前的管理網址 |
 

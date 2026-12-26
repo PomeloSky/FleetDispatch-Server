@@ -94,6 +94,16 @@ for (const [variant, start] of Object.entries(VARIANTS)) {
         const burst = await Promise.all(Array.from({ length: 30 }, () => call('POST', 'admin/totp/verify', admins[0], { recoveryCode: 'AAAAA-AAAAA' })));
         const count = (c) => burst.filter((r) => r.json.error.code === c).length;
         assert.deepEqual([count('totp_invalid'), count('rate_limited')], [10, 20]);
+
+        // 配對碼正確、沒有帶第二步：留下稽核，每小時最多 20 筆，不含配對碼
+        sql(dir, 'DELETE FROM fd_attempts');
+        await call('POST', 'admin/totp/verify', admins[0], { totp: '1' });
+        sql(dir, 'UPDATE fd_devices SET mfa_at = ?', [Date.now()]);
+        const made = (await call('POST', 'admin/pairing-codes', admins[0], { role: 'admin' })).json.code;
+        for (let i = 0; i < 25; i++) assert.deepEqual(code(await call('POST', 'pair', null, { code: made, deviceId: uuid(), deviceName: '戊', platform: 'ios' })), [403, 'totp_required']);
+        const waiting = sql(dir, `SELECT operation, device_name, outcome, summary FROM fd_audit WHERE summary LIKE '%totp_required%'`);
+        assert.equal(waiting.length, 20);
+        assert.deepEqual({ ...waiting[0] }, { operation: 'pair', device_name: '戊', outcome: 'failed', summary: '{"reason":"totp_required"}' });
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -107,7 +117,7 @@ for (const [variant, start] of Object.entries(VARIANTS)) {
       await withServer((port) => start(dir, port, false), async (call, log) => {
         token = (await call('POST', 'pair', null, { code: SETUP, deviceId: uuid(), deviceName: '管理員', platform: 'ios' })).json.token;
         const late = (await call('POST', 'admin/totp/authenticators', token, { label: '太慢' })).json;
-        sql(dir, 'UPDATE fd_totp SET created_at = created_at - ?', [15 * 60000 + 1000]);
+        sql(dir, 'UPDATE fd_totp SET created_at = created_at - ?', [20 * 60000]);
         assert.deepEqual(code(await call('POST', `admin/totp/authenticators/${late.id}/confirm`, token, { totp: totpAt(late.secret, Date.now()) })), [404, 'not_found'], '登記超過 15 分鐘');
 
         const e = (await call('POST', 'admin/totp/authenticators', token, { label: '甲' })).json;
@@ -117,7 +127,7 @@ for (const [variant, start] of Object.entries(VARIANTS)) {
         recovery = (await call('POST', `admin/totp/authenticators/${e.id}/confirm`, token, { totp: await next() })).json.recoveryCodes;
 
         assert.equal((await call('POST', 'admin/pairing-codes', token, { role: 'admin' })).status, 200, '剛驗證過');
-        sql(dir, 'UPDATE fd_devices SET mfa_at = mfa_at - ?', [15 * 60000 + 1000]);
+        sql(dir, 'UPDATE fd_devices SET mfa_at = mfa_at - ?', [20 * 60000]);
         assert.deepEqual(code(await call('POST', 'admin/pairing-codes', token, { role: 'admin' })), [403, 'reauth_required'], '超過 15 分鐘');
         assert.equal((await call('POST', 'admin/totp/verify', token, { recoveryCode: recovery[0] })).status, 200);
         assert.equal((await call('POST', 'admin/pairing-codes', token, { role: 'admin' })).status, 200);

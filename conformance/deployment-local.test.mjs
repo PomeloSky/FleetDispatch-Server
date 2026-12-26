@@ -3,9 +3,9 @@
 //   node --test conformance/deployment-local.test.mjs（Docker／Node、PHP＋SQLite；MySQL 的參數見 local-hosts.mjs）
 
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -35,6 +35,9 @@ function precheck(variant, dir) {
   return { status: json.status, report: JSON.parse(json.stdout), text: text.stdout };
 }
 const codes = (r) => r.items.map((i) => i.code);
+const mode = (...path) => (statSync(join(...path)).mode & 0o777).toString(8);
+/** 資料庫、備份與設定碼的權限（檔名 → 八進位）。 */
+const modes = (dir) => Object.fromEntries(readdirSync(dir).filter((f) => f.startsWith('fleetdispatch.') && !f.endsWith('.permissions-warning')).map((f) => [f, mode(dir, f)]));
 
 for (const [variant, { driver, access }] of Object.entries(VARIANTS)) {
   const skip = !only.includes(variant) ? `FD_LOCAL_VARIANTS=${only.join(',')}` : variant !== 'node' && !hasPhp ? '沒有 php 或 pdo_sqlite' : false;
@@ -160,6 +163,95 @@ for (const [variant, { access }] of sqliteOnly) {
     }
   });
 }
+
+for (const variant of ['node', 'php']) {
+  const skip = !only.includes(variant) ? `FD_LOCAL_VARIANTS=${only.join(',')}` : variant === 'php' && !hasPhp ? '沒有 php 或 pdo_sqlite' : false;
+  test(`資料庫、-wal、-shm 與備份只有執行主機的帳號可以讀寫；升級時收緊以前的檔案（${variant}）`, { skip }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fd-private-'));
+    const before = process.umask(0o022);
+    try {
+      const all = (expected) => {
+        const found = modes(dir);
+        assert.ok(Object.keys(found).length >= expected, JSON.stringify(found));
+        assert.deepEqual([...new Set(Object.values(found))], ['600'], JSON.stringify(found));
+      };
+      const reader = () => sqliteAccess(join(dir, 'fleetdispatch.sqlite'));
+      // 新安裝
+      await withServer(variant, dir, async () => all(1));
+      for (const f of readdirSync(dir).filter((n) => n.startsWith('fleetdispatch.'))) rmSync(join(dir, f));
+      // 1.2.0 的資料庫與以前的備份是 0644：啟動後都收緊，升級前的備份也是；主機照常讀寫
+      const token = seed(reader(), 'sqlite');
+      writeFileSync(join(dir, 'fleetdispatch.sqlite.before-v3-2026-11-01T00-00-00Z.bak'), 'x');
+      assert.deepEqual([...new Set(Object.values(modes(dir)))], ['644']);
+      await withServer(variant, dir, async (call) => {
+        assert.equal((await call('POST', 'admin/pairing-codes', token, { role: 'viewer' })).status, 200);
+        all(3);
+      });
+      assert.equal(readdirSync(dir).filter((f) => f.endsWith('.bak')).length, 2);
+      if (variant !== 'node') return;
+
+      mkdirSync(join(dir, 'backups'));
+      writeFileSync(join(dir, 'backups', 'fleetdispatch-20261101-000000.sqlite'), 'x');
+      const run = tool(dir, ['backup']);
+      assert.equal(run.status, 0, run.stderr);
+      assert.equal(mode(dir, 'backups'), '700');
+      const files = readdirSync(join(dir, 'backups'));
+      assert.deepEqual(files.map((f) => mode(dir, 'backups', f)), ['600', '600']);
+      // 從別處複製進來、權限較寬的備份：還原後的資料庫與另存的檔案也是 0600
+      const [file] = files.filter((f) => !f.includes('20261101'));
+      chmodSync(join(dir, 'backups', file), 0o644);
+      const restored = tool(dir, ['restore', `backups/${file}`]);
+      assert.equal(restored.status, 0, restored.stderr);
+      all(3);
+      await withServer(variant, dir, async (call) => assert.equal((await call('GET', 'session', token)).status, 200));
+    } finally {
+      process.umask(before);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // 以沒有擁有權、但可以寫入的帳號執行：與不支援修改權限的檔案系統相同，chmod 會失敗
+  const root = process.getuid?.() === 0;
+  test(`不能修改檔案權限時只警告，主機照常執行（${variant}）`, { skip: skip || (!root && '需要以 root 執行測試') }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fd-chmod-'));
+    try {
+      const token = seed(sqliteAccess(join(dir, 'fleetdispatch.sqlite')), 'sqlite');
+      chmodSync(dir, 0o777);
+      chmodSync(join(dir, 'fleetdispatch.sqlite'), 0o666);
+      const config = join(dir, 'config.php');
+      writeFileSync(config, `<?php\nreturn ['setup_token' => '${SETUP}', 'db' => ['dsn' => 'sqlite:${join(dir, 'fleetdispatch.sqlite')}']];\n`);
+      const start = (_, port) => (variant === 'node'
+        ? spawn(process.execPath, ['docker/src/server.ts'], { uid: 1000, gid: 1000, env: { ...process.env, FD_DATA_DIR: dir, FD_HOST: '127.0.0.1', FD_PORT: String(port), FD_SETUP_TOKEN: SETUP }, stdio: ['ignore', 'pipe', 'pipe'] })
+        : spawn('php', ['-S', `127.0.0.1:${port}`, 'php/public/index.php'], { uid: 1000, gid: 1000, env: { ...process.env, FD_PHP_CONFIG: config }, stdio: ['ignore', 'pipe', 'pipe'] }));
+      await withServer(variant, dir, async (call, info, log) => {
+        assert.equal(info.schemaVersion, 4);
+        for (let i = 0; i < 3; i++) assert.equal((await call('POST', 'admin/pairing-codes', token, { role: 'viewer' })).status, 200);
+        assert.equal(log().split('不能限制').length - 1, 1, '只警告一次：' + log());
+      }, { start });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+test('維護指令：主機還沒有收過請求時說明原因，不留下空的備份；沒有資料表的備份不能還原', { skip: !only.includes('node') && 'FD_LOCAL_VARIANTS 沒有 node' }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fd-empty-'));
+  try {
+    writeFileSync(join(dir, 'fleetdispatch.sqlite'), '');
+    for (const command of ['backup', 'reset-admins']) {
+      const r = tool(dir, [command]);
+      assert.deepEqual([r.status, /還沒有收過請求/.test(r.stderr), /no such table/.test(r.stderr)], [1, true, false], r.stderr);
+    }
+    assert.ok(!existsSync(join(dir, 'backups')));
+    seed(sqliteAccess(join(dir, 'fleetdispatch.sqlite')), 'sqlite');
+    writeFileSync(join(dir, 'empty.sqlite'), '');
+    const r = tool(dir, ['restore', 'empty.sqlite']);
+    assert.deepEqual([r.status, /沒有主機的資料表/.test(r.stderr)], [1, true], r.stderr);
+    assert.equal(sqliteAccess(join(dir, 'fleetdispatch.sqlite')).all('SELECT * FROM fd_devices').length, 1, '原本的資料不受影響');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 const nodeOnly = { skip: !only.includes('node') && 'FD_LOCAL_VARIANTS 沒有 node' };
 test('維護指令（備份、還原、撤銷管理員）留下稽核；撤銷時一併刪除他們的配對碼', nodeOnly, async () => {

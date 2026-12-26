@@ -483,7 +483,7 @@ App 的資料格式中，巡檢、工單與車趟之間沒有直接的關聯欄�
 `outcome`（`ok`、`failed`），加上原本的 `before`、`limit`。格式不對時 `400 invalid_request`。
 
 - `outcome`：`failed` 是沒有成功的管理操作，`summary` 的 `reason` 是原因：`invalid_code`（登入或配對的碼錯誤；`deviceId`、`entityId` 是空字串，`deviceName` 是對方自己填的名稱）、
-  `last_admin`（被「最後一位可以使用的管理員」擋下）。不記輸入的碼與來源 IP。登入與配對失敗所有來源合計每小時約記 20 筆，避免大量嘗試塞滿紀錄
+  `totp_required`（配對碼正確，還沒有帶第二步；網頁登入的第一步也會留下一筆，每小時最多 20 筆）、`last_admin`（被「最後一位可以使用的管理員」擋下）。不記輸入的碼與來源 IP。登入與配對失敗所有來源合計每小時約記 20 筆，避免大量嘗試塞滿紀錄
   （完整的次數見 `GET /admin/health` 的 `failedLogins24h`）。資料的修改沒有套用時在修改前後歷史（§7.1）。
 - `GET /admin/audit/export?tz=<IANA 時區，預設 UTC>&…`：條件與查詢相同，回應是 CSV（UTF-8＋BOM、CRLF、防公式注入），新的在前。摘要只列車牌、名稱、狀態、角色、原因等欄位，
   不含行程、地點、備註與位置。超過 20,000 筆時 `400 too_many_rows`（不產生不完整的檔案）。每次匯出在稽核紀錄留下一筆 `audit`／`export`（筆數與條件）。

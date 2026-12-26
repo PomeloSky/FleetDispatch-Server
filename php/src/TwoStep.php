@@ -67,6 +67,11 @@ final class TwoStep
         $totp = Util::str($body->totp ?? null);
         $recovery = Util::str($body->recoveryCode ?? null);
         if (($totp === null || $totp === '') && ($recovery === null || $recovery === '')) {
+            // 配對碼正確、還沒有第二步（網頁登入的第一步也是）。不算失敗次數，所以另外計算每小時的上限
+            $missing = ['reason' => 'totp_required'];
+            if ($operation !== 'verify' && $this->repo->countFailedAudit($missing, $now - 3600 * 1000) < $this->maxFailedAudit) {
+                ($this->audit)($deviceId, $deviceName, 'device', '', $operation, $missing, 'failed');
+            }
             throw new ApiError(403, 'totp_required', self::REQUIRED);
         }
         $useRecovery = $recovery !== null && $recovery !== '';

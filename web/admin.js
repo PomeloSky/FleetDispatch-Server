@@ -36,7 +36,7 @@
     'invalid-expected-revision': '版本號格式錯誤', 'vehicle-deleted': '刪除車輛時一併刪除',
   };
   /** 操作失敗的原因（1.3.0）。 */
-  const FAILURE_REASON = { invalid_code: '配對碼或設定碼錯誤', last_admin: '最後一位可以使用的管理員', role: '角色不允許', scope: '不在自己的範圍', csrf: '網頁來源驗證失敗', totp_invalid: '兩步驟驗證的驗證碼錯誤' };
+  const FAILURE_REASON = { invalid_code: '配對碼或設定碼錯誤', last_admin: '最後一位可以使用的管理員', role: '角色不允許', scope: '不在自己的範圍', csrf: '網頁來源驗證失敗', totp_invalid: '兩步驟驗證的驗證碼錯誤', totp_required: '還沒輸入兩步驟驗證的驗證碼' };
   const FACTOR = { totp: '兩步驟驗證', recovery: '恢復碼' };
   const VARIANT = { cloudflare: 'Cloudflare Workers＋D1', php: 'PHP', docker: 'Docker／Node' };
   const PLATFORM = { ios: 'iOS', ipados: 'iPadOS', android: 'Android', macos: 'macOS', windows: 'Windows', web: '網頁' };

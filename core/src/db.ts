@@ -1255,6 +1255,13 @@ export class Repo {
     return Number(row?.n ?? 0);
   }
 
+  /** 摘要相同的失敗紀錄數量。 */
+  async countFailedAudit(summary: Record<string, unknown>, since: number): Promise<number> {
+    const row = await this.db.first<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM fd_audit WHERE at > ? AND outcome = 'failed' AND summary = ?`, [since, JSON.stringify(summary)]);
+    return Number(row?.n ?? 0);
+  }
+
   /** 新的在前；`before` 是上一頁最後一筆的 id。 */
   async listAudit(f: AuditFilter, before: number | null, limit: number): Promise<AuditRow[]> {
     const where: string[] = [];

@@ -14,6 +14,7 @@ import type { ServerConfig } from '../../core/src/types.ts';
 import { SERVER_VERSION } from '../../core/src/version.ts';
 import { isOn, isPlaceholderToken, parseRetentionDays } from '../../core/src/util.ts';
 import { parseAdminPath } from '../../core/src/web.ts';
+import { createPrivately, keepPrivate } from './private-files.ts';
 
 class NodeSqliteDb implements SqlDb {
   db: DatabaseSync;
@@ -76,6 +77,7 @@ const host = process.env.FD_HOST ?? '0.0.0.0';
 /** 信任的反向代理層數（0＝不採信 X-Forwarded-For；1＝前面有一層反向代理，最常見）。 */
 const trustedHops = Math.max(0, Math.floor(Number(process.env.FD_TRUST_PROXY ?? '0')) || 0);
 
+createPrivately();
 mkdirSync(dataDir, { recursive: true });
 
 /** 設定碼：環境變數 FD_SETUP_TOKEN，或 FD_SETUP_TOKEN_FILE 指定的檔案（例如 Docker secrets）；都沒有時產生一組存在資料夾（不寫進日誌）。 */
@@ -130,6 +132,7 @@ const config: ServerConfig = {
   trustedProxies: trustedHops,
 };
 const dbFile = join(dataDir, 'fleetdispatch.sqlite');
+keepPrivate(dataDir);
 const db = new NodeSqliteDb(dbFile);
 
 /**

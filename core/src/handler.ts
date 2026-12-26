@@ -36,6 +36,7 @@ const ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
 const MAX_FAILURES = 10;
 /** 登入與配對失敗的稽核紀錄每小時最多幾筆（所有來源合計）。 */
 const MAX_FAILED_AUDIT = 20;
+const MISSING_FACTOR = { reason: 'totp_required' };
 /** 被拒絕的請求的稽核紀錄每台裝置每小時最多幾筆。 */
 const MAX_DENIED_AUDIT = 20;
 /** 驗證碼的嘗試次數在 fd_attempts 的鍵（不是 IP，不會與來源混淆）。 */
@@ -748,7 +749,13 @@ export class Api {
     if (!(await this.totpEnforced())) return null;
     const totp = str(body.totp);
     const recovery = str(body.recoveryCode);
-    if (!totp && !recovery) throw new ApiError(403, 'totp_required', TOTP_REQUIRED);
+    if (!totp && !recovery) {
+      // 配對碼正確、還沒有第二步（網頁登入的第一步也是）。不算失敗次數，所以另外計算每小時的上限
+      if (operation !== 'verify' && (await this.repo.countFailedAudit(MISSING_FACTOR, now - 3600 * 1000)) < MAX_FAILED_AUDIT) {
+        await this.auditOp(actor, 'device', '', operation, MISSING_FACTOR, 'failed');
+      }
+      throw new ApiError(403, 'totp_required', TOTP_REQUIRED);
+    }
     const factor = recovery ? await this.checkRecoveryCode(recovery, now) : await this.checkTotp(totp!, now);
     if (factor) {
       await this.repo.settleAttempts(TOTP_KEY, factor === 'totp' ? now : null);
