@@ -13,10 +13,12 @@ import { basename, isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import { type CheckItem, formatReport, upgradeCheck } from '../../core/src/upgrade-check.ts';
+import { createPrivately, keepPrivate } from './private-files.ts';
 
 const dataDir = process.env.FD_DATA_DIR ?? '/data';
 const dbPath = join(dataDir, 'fleetdispatch.sqlite');
 const command = process.argv[2] ?? '';
+createPrivately();
 
 function open(): DatabaseSync {
   if (!existsSync(dbPath)) {
@@ -25,7 +27,17 @@ function open(): DatabaseSync {
   }
   const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA busy_timeout = 5000;');
+  if (!hasTables(db)) {
+    db.close();
+    console.error('資料庫還是空的：主機啟動後還沒有收過請求。請先用瀏覽器打開網頁管理或 /api/v1/info 一次，再執行這個指令。');
+    process.exit(1);
+  }
   return db;
+}
+
+/** 有沒有主機的資料表：第一個請求才會建立。 */
+function hasTables(db: DatabaseSync): boolean {
+  return db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'fd_audit'`).get() !== undefined;
 }
 
 /** 維護操作的稽核紀錄（1.3.0，docs/audit-history.md §3）。舊版本的資料庫還沒有 outcome 欄位，升級時會補上 `ok`。 */
@@ -93,12 +105,23 @@ switch (command) {
   }
   case 'backup': {
     // VACUUM INTO 產生一致的完整副本，主機執行中也可以使用。
+    const db = open();
     const dir = join(dataDir, 'backups');
     mkdirSync(dir, { recursive: true });
+    keepPrivate(dataDir);
     const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '').replace('T', '-');
     const file = join(dir, `fleetdispatch-${stamp}.sqlite`);
-    const db = open();
-    db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
+    if (existsSync(file)) {
+      console.error(`備份檔已經存在：${file}`);
+      process.exit(1);
+    }
+    try {
+      db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
+    } catch (e) {
+      rmSync(file, { force: true }); // 不留下不完整的備份
+      console.error(`備份失敗，沒有產生備份檔：${(e as Error).message}`);
+      process.exit(1);
+    }
     audit(db, 'backup', { file: basename(file) });
     db.close();
     console.log(`已備份：${file}`);
@@ -129,9 +152,14 @@ switch (command) {
     }
     const check = new DatabaseSync(source, { readOnly: true });
     const ok = check.prepare(`PRAGMA integrity_check`).get() as { integrity_check?: string } | undefined;
+    const usable = ok?.integrity_check === 'ok' && hasTables(check);
     check.close();
     if (ok?.integrity_check !== 'ok') {
       console.error('備份檔損毀，沒有還原。');
+      process.exit(1);
+    }
+    if (!usable) {
+      console.error('備份檔沒有主機的資料表，沒有還原。');
       process.exit(1);
     }
     const kept = keepCurrent();
@@ -139,6 +167,7 @@ switch (command) {
     copyFileSync(source, `${dbPath}.restoring`);
     for (const suffix of ['-wal', '-shm']) rmSync(dbPath + suffix, { force: true });
     renameSync(`${dbPath}.restoring`, dbPath);
+    keepPrivate(dataDir); // 複製的檔案沿用來源的權限
     const restored = open();
     audit(restored, 'restore', { file: basename(source) });
     restored.close();

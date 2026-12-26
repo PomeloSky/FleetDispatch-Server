@@ -218,6 +218,9 @@ final class Installer
                 throw new ApiError(400, 'db_error', 'data 資料夾不能寫入（請把權限改成 PHP 可以寫入）');
             }
         }
+        if ($db['driver'] === 'sqlite') {
+            Db::keepPrivate($appDir . self::SQLITE_FILE);
+        }
         $pdo = self::connect($db);
         $version = $db['driver'] === 'mysql'
             ? (string) $pdo->query('SELECT VERSION()')->fetchColumn()

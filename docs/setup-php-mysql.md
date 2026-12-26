@@ -347,6 +347,8 @@ sqlite3 /home/帳號/fleetdispatch/data/fleetdispatch.sqlite \
   sqlite3 /home/帳號/fleetdispatch/data/fleetdispatch.sqlite ".backup '/home/帳號/backups/fleetdispatch-$(date +%F).sqlite'"
   ```
 
+  資料庫檔案只有執行 PHP 的帳號可以讀寫（`0600`）。VPS 的 PHP 以 `www-data` 執行時，這個指令與升級預檢也要以同一個帳號執行（`sudo -u www-data …`），備份放在它可以寫入的資料夾。
+
 ## 12. 更新主機程式
 
 1. 先備份（第 11 節）。有命令列（或控制台的排程工作）時，先把新版本放在另一個資料夾執行升級預檢：

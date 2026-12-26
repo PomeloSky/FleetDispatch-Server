@@ -850,6 +850,16 @@ final class Repo
     }
 
     /**
+     * 摘要相同的失敗紀錄數量。
+     *
+     * @param array<string, mixed> $summary
+     */
+    public function countFailedAudit(array $summary, int $since): int
+    {
+        return (int) $this->db->value("SELECT COUNT(*) FROM fd_audit WHERE at > ? AND outcome = 'failed' AND summary = ?", [$since, Json::encode($summary)]);
+    }
+
+    /**
      * 新的在前；$before 是上一頁最後一筆的 id。
      *
      * @param array{from: int|null, to: int|null, deviceId: string|null, entityId: string|null, entity: string|null, operation: string|null, outcome: string|null} $f

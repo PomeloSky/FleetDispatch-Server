@@ -118,6 +118,9 @@ export async function twoStepSuite(t, h) {
     expectError(await login({ code }), 403, 'totp_required');
     expectError(await login({ code, totp: '' }), 403, 'totp_required');
     expectError(await pair(code), 403, 'totp_required');
+    const waiting = await audit('outcome=failed&entity=device&limit=3');
+    assert.deepEqual(waiting.map((x) => [x.operation, x.deviceId, x.entityId, x.summary]),
+      ['pair', 'web-login', 'web-login'].map((op) => [op, '', '', '{"reason":"totp_required"}']), '記下原因，不記配對碼');
     // 配對碼錯誤時不透露有沒有啟用兩步驟驗證
     expectError(await login({ code: 'WRNG-CODE', totp: '000000' }), 401, 'invalid_code');
     const bad = await login({ code, totp: wrong(secret) });

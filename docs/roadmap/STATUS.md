@@ -56,6 +56,7 @@ Node 24.24.0、npm ci（package-lock.json）、Docker 29.10.2、Playwright 1.63.
 | 2026-12-25 | 驗證器登記、封存狀態、開發工具更新 | node 92、cloudflare 76、php-sqlite 99、php-mysql 8.4／MariaDB 10.6 92、php-mysql 8.1／MySQL 8.0 92，0 失敗 |
 | 2026-12-25 | E11 | 瀏覽器 53＋18＋23＋37 項通過（Chromium；手機與平板是模擬的視窗與觸控） |
 | 2026-12-25 | 獨立審查的修正（c3b1a90） | node 95、cloudflare 77、php-sqlite 101、php-mysql 8.4／MariaDB 10.6 96、php-mysql 8.1／MySQL 8.0 96，0 失敗；瀏覽器 53＋20＋25＋37 項通過。新增或加強的九項主機測試以修正前的 bacf313 執行（Node、Cloudflare）都失敗，修正後通過 |
+| 2026-12-26 | 檔案權限、第二步的稽核、維護指令的訊息 | node 98、cloudflare 77、php-sqlite 103、php-mysql 8.4／MariaDB 10.6 96、php-mysql 8.1／MySQL 8.0 96，0 失敗；瀏覽器 53＋20＋25＋37 項通過。Docker 映像檔以 `compose.yaml` 的限制實測：從 8beaad9 換成新版（資料卷）、備份、還原、掛載自己的資料夾、以沒有擁有權的使用者執行（只警告，照常執行）。不支援權限的檔案系統（vfat、exFAT）：NOT RUN |
 
 基準與 P0-09 的本機測試是以 Node 22.24.0 執行主機與測試程式（之後 `scripts/test-local.sh` 會檢查，低於 24 就停止）；同一份程式在 Actions 51620637212 以 Node 24 跑過，五種組合全部通過。
 
