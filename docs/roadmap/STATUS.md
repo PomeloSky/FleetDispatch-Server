@@ -2,7 +2,7 @@
 
 計畫見 [PLAN.md](PLAN.md)，與 App 的約定見 [CONTRACT.md](CONTRACT.md)。實作 SHA 以 `git log` 為準；這裡記每一項的現況與證據。
 
-- 分支：`feat/server-1.3`，基底 `origin/main` e4c4133（1.2.0）。`origin/feat/server-management-next` e4c4133 已由 PR #1 合併，沒有遺漏的變更。
+- 基底：`main` e4c4133（1.2.0）。
 
 ## 1.3
 

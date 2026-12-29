@@ -5,10 +5,10 @@ App 側的項目只在 [CONTRACT.md](CONTRACT.md) 以「主機提供的能力」
 
 ## 規則
 
-- 分支 `feat/server-1.3`、`feat/server-1.4`、`feat/server-1.5`。第一版從最新的 `origin/main` 開始；之後的版本在前一版合併後從 `main` 開始，還沒合併就從前一版通過驗收的 SHA 開始並記下基底。
-- 不直接推 `main`、不 force push、不刪歷史分支、不自動合併、不部署、不發布、不存取正式主機或真實車隊的資料。
+- GitHub 上只有 `main`，歷史是一直線：不建立其他分支、PR 與合併提交。開發中的版本留在本機，通過驗收、擁有者同意後，直接推送到 `main`。
+- 沒有擁有者對該次操作的同意，不推送、不改寫歷史、不部署、不發布；不存取正式主機或真實車隊的資料。
 - 不新增付費服務或付費 CI。
-- 每一批只處理一個可驗收的變更：測試 → 實作 → 檢查 diff → 執行驗證 → 更新 STATUS.md → commit → push → 核對遠端 SHA。
+- 每一批只處理一個可驗收的變更：測試 → 實作 → 檢查 diff → 執行驗證 → 更新 STATUS.md → commit。
 - 三種部署（Cloudflare D1、Docker／Node、PHP）行為一致；舊 App（8.0、8.1）、1.1／1.2 的資料與既有設定照舊可用；缺能力時明確降級。
 - 沒有實際執行的測試不標示 PASS。狀態：TODO、DOING、IMPLEMENTED、PASS、FAIL、BLOCKED、NOT RUN。
 - 提交身分與發布限制見 [`../release-checklist.md`](../release-checklist.md)。
