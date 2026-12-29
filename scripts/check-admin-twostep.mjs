@@ -18,6 +18,11 @@ function qrPath(text) {
 const { BASE, check, open, go, setup, webApi, shot, finish } = await start('check-admin-twostep');
 const { page } = await open();
 await setup(page);
+/** 按「完成」之後會重新載入這個畫面：等新的內容，不要檢查到舊的或載入中的畫面。 */
+const done = async () => {
+  await Promise.all([page.waitForResponse((r) => r.request().method() === 'GET' && r.url().endsWith('/admin/totp')), page.getByRole('button', { name: '完成' }).click()]);
+  await page.waitForSelector('#panel tbody tr');
+};
 const loginCodes = [];
 for (let i = 0; i < 2; i++) loginCodes.push((await webApi(page, 'POST', 'admin/pairing-codes', { role: 'admin' })).code);
 
@@ -58,8 +63,7 @@ await page.evaluate(() => { location.hash = '#twostep'; });
 await page.waitForTimeout(500);
 await shot(page, '31-twostep-recovery');
 await page.getByLabel('我已經保存恢復碼').check();
-await page.getByRole('button', { name: '完成' }).click();
-await page.waitForSelector('#panel tbody tr');
+await done();
 check(await page.locator('tbody tr', { hasText: '甲的手機' }).isVisible(), '列出驗證器');
 check(await page.getByRole('button', { name: '移除 甲的手機' }).isDisabled(), '最後一個驗證器不能移除');
 check(await page.getByText('還有 10 組可以使用').isVisible(), '恢復碼數量');
@@ -122,7 +126,7 @@ await page.waitForSelector('ul.recovery');
 const fresh = await page.locator('ul.recovery li').allTextContents();
 check(fresh.length === 10 && !fresh.includes(codes[3]), '重新產生恢復碼');
 await page.getByLabel('我已經保存恢復碼').check();
-await page.getByRole('button', { name: '完成' }).click();
+await done();
 await page.getByRole('button', { name: '停用兩步驟驗證' }).click();
 await page.getByRole('button', { name: '取消' }).click();
 check(await page.getByText('已啟用').isVisible(), '取消時不停用');
