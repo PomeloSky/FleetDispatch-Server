@@ -18,7 +18,7 @@
   - PHP＋MySQL：在有 MySQL 的環境（CI）執行
 - [ ] 遷移、網頁登入期限與嘗試次數限制的測試：`node --test conformance/migration-node.test.mjs conformance/migration-php.test.mjs conformance/web-session-local.test.mjs conformance/rate-limit-local.test.mjs conformance/history-retention-local.test.mjs`（本機暫存資料夾）。
 - [ ] 網頁管理的瀏覽器實測（選用，網頁有修改時）：`scripts/check-admin-ui.mjs` 對本機新建、空的主機執行（見檔案開頭的說明）。
-- [ ] `core/src/version.ts`、`php/src/Version.php`、`package.json` 的版本一致。
+- [ ] `core/src/version.ts`、`php/src/Version.php` 的版本一致（只用 `x.y`），`package.json` 是同一版加上 `.0`。
 - [ ] `docs/protocol.md` 的版本與相容性表、`docs/migration.md`、`docs/security-review.md` 已更新。
 
 ## 3. 發布（擁有者執行或明確授權後）

@@ -57,10 +57,10 @@
 | `pairingCode` | `create` | 配對碼 ID | `role`、`driverBinding`、`label`、`expiresAt` |
 | `pairingCode` | `delete` | 配對碼 ID | （空） |
 | `server` | `rename` | 主機 ID | `from`、`to`（名稱有變才記錄） |
-| `server` | `upgrade`（1.3.0，升級到 1.3.0 以後的資料表） | 空白 | `from`、`to`（資料表版本） |
-| `server` | `backup`、`restore`、`reset-admins`（1.3.0，Docker 的維護指令；操作者是「主機的維護指令」） | 空白 | `file`；撤銷管理員是 `count`、`codes`（刪除的配對碼） |
+| `server` | `upgrade`（1.3，升級到 1.3 以後的資料表） | 空白 | `from`、`to`（資料表版本） |
+| `server` | `backup`、`restore`、`reset-admins`（1.3，Docker 的維護指令；操作者是「主機的維護指令」） | 空白 | `file`；撤銷管理員是 `count`、`codes`（刪除的配對碼） |
 
-1.3.0 起另有：
+1.3 起另有：
 
 | `entity` | `operation` | `entityId` | 摘要 |
 | --- | --- | --- | --- |
@@ -78,7 +78,7 @@
 每一筆都有結果（`outcome`）：`ok` 或 `failed`。失敗的登入與配對、被「最後一位管理員」擋下的操作記為 `failed`，摘要是 `{"reason"}`；不記輸入的碼與來源 IP，
 登入與配對失敗每小時約記 20 筆（[`protocol.md`](protocol.md) §7.11）。1.2.0 以前的紀錄都是 `ok`（當時不記失敗）。查詢可以依操作者、時間、動作與結果篩選，並匯出 CSV。
 網頁管理的「修改歷史與稽核 › 稽核紀錄」以中文顯示這些操作。
-測試：`conformance/api.test.mjs`「1.2.0 管理操作的稽核」、`conformance/web-session-suite.mjs`（網頁登入、轉換、登出）、`conformance/host-admin-suite.mjs`（1.3.0 的篩選、失敗、匯出、撤銷）。
+測試：`conformance/api.test.mjs`「1.2.0 管理操作的稽核」、`conformance/web-session-suite.mjs`（網頁登入、轉換、登出）、`conformance/host-admin-suite.mjs`（1.3 的篩選、失敗、匯出、撤銷）。
 
 ## 4. 保留期限
 

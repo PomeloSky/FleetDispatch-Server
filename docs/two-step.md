@@ -1,4 +1,4 @@
-# 管理員的兩步驟驗證（1.3.0）
+# 管理員的兩步驟驗證（1.3）
 
 啟用後，只有配對碼的人無法登入網頁管理或把裝置配對成管理員，還需要驗證器 App 的 6 位數驗證碼。預設關閉，由管理員決定是否啟用。
 
@@ -66,7 +66,7 @@
 
 ## 8. Passkey 的評估
 
-1.3.0 沒有提供。Passkey 綁定網址（RP ID），而這個主機常以區域網路 IP、`.local` 或沒有 HTTPS 的網址使用，這些網址都不能建立 Passkey；三種部署也需要各自的 WebAuthn 驗證套件與登記資料。
+1.3 沒有提供。Passkey 綁定網址（RP ID），而這個主機常以區域網路 IP、`.local` 或沒有 HTTPS 的網址使用，這些網址都不能建立 Passkey；三種部署也需要各自的 WebAuthn 驗證套件與登記資料。
 之後要加入時，會是有固定 HTTPS 網域的主機的另一種選擇，驗證碼與恢復碼保留。
 
 測試：`conformance/two-step-suite.mjs`（五種組合）、`conformance/two-step-local.test.mjs`（逾時、救援、秘密的保存）、`scripts/check-admin-twostep.mjs`（瀏覽器）。

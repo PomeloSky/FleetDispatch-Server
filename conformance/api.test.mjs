@@ -5,6 +5,7 @@
 // 配對嘗試次數限制的測試會讓這個 IP 在 15 分鐘內無法配對，放在最後；設 FD_SKIP_RATE_LIMIT=1 可略過。
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import { adminSuite, reportSuite } from './admin-suite.mjs';
@@ -125,7 +126,8 @@ test('FleetDispatch Server API v1', async (t) => {
     assert.equal(r.status, 200);
     assert.equal(r.json.product, 'FleetDispatch Server');
     assert.equal(r.json.apiVersion, 1);
-    assert.match(r.json.serverVersion, /^\d+\.\d+\.\d+/);
+    assert.match(r.json.serverVersion, /^\d+\.\d+$/, '版本只用 x.y');
+    assert.equal(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version, r.json.serverVersion + '.0', '與 package.json 是同一版');
     assert.ok(['cloudflare', 'php', 'docker'].includes(r.json.variant));
     assert.match(r.json.serverId, /^[0-9A-F-]{36}$/);
     assert.equal(r.json.setupRequired, true, '請對全新、空的主機執行');

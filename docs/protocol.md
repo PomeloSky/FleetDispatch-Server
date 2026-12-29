@@ -114,7 +114,7 @@ FleetDispatch App（8.0 起）可以改連使用者自行架設的主機。這�
 建立資料的擁有權（`created_by`：未綁定駕駛人的駕駛能修改的車趟與巡檢、駕駛看得到與能修改的用車申請）以這個身分為準。
 所以重新配對的裝置**不會繼承**之前配對時建立的資料的擁有權；這些資料仍由管理員處理。
 
-### 3.6 用戶端版本（1.3.0，選填）
+### 3.6 用戶端版本（1.3，選填）
 
 App 可以在每個請求帶 `X-FleetDispatch-Client: app/<版本>[+<build>][; <系統>/<系統版本>]`，例如 `app/8.2.0+21; ios/19.1`：版本是 2–4 段數字，
 系統是小寫英文字母（`ios`、`ipados`、`android`、`macos`、`windows`），整個標頭最多 100 個字元。主機只用來在「裝置」與「主機健康」顯示，**不影響授權與同步**：
@@ -205,7 +205,7 @@ App 可以在每個請求帶 `X-FleetDispatch-Client: app/<版本>[+<build>][; <
   - `driver`：綁定的那一位完整，其他人遮蔽。
   - 其他種類：全部。
 
-**遮蔽**駕駛人：只保留 `entityUUID`、`name`、`lastModifiedAt`、`isArchived`、`archivedAt`，`licenseNumber`、`phoneNumber`、`notes` 改為空字串，其他欄位（包括 `licenseExpiryDate` 與主機不認得的）移除（1.3.0；之前只移除 `licenseExpiryDate`）。
+**遮蔽**駕駛人：只保留 `entityUUID`、`name`、`lastModifiedAt`、`isArchived`、`archivedAt`，`licenseNumber`、`phoneNumber`、`notes` 改為空字串，其他欄位（包括 `licenseExpiryDate` 與主機不認得的）移除（1.3；之前只移除 `licenseExpiryDate`）。
 每一個端點與欄位的規則整理在 [`authorization.md`](authorization.md)。
 
 ## 6. 讀取：全量與增量
@@ -282,7 +282,7 @@ App 可以在每個請求帶 `X-FleetDispatch-Client: app/<版本>[+<build>][; <
 | `GET /admin/pairing-codes` | 尚未使用、未過期的配對碼 `{ "codes": [ { "id", "label", "role", "driverBinding", "createdAt", "expiresAt" } ] }` |
 | `DELETE /admin/pairing-codes/{id}` | 刪除 → `204` |
 | `PATCH /admin/server` | `{ "name" }`（1–100 字元）→ `Info`（§9） |
-| `GET /admin/audit?before=<id>&limit=<筆數>` | 稽核紀錄，新的在前：`{ "entries": [ { "id", "at", "deviceId", "deviceName", "entity", "entityId", "operation", "outcome", "summary" } ], "next": <id 或 null> }`；`limit` 預設 100、最多 500。1.2.0 起也記錄配對、網頁登入、角色與綁定、解除配對、配對碼、主機名稱（`entity` 是 `device`、`pairingCode`、`server`；[`audit-history.md`](audit-history.md) §3）。1.3.0 起可以篩選、有 `outcome`，也記錄失敗的登入（§7.11） |
+| `GET /admin/audit?before=<id>&limit=<筆數>` | 稽核紀錄，新的在前：`{ "entries": [ { "id", "at", "deviceId", "deviceName", "entity", "entityId", "operation", "outcome", "summary" } ], "next": <id 或 null> }`；`limit` 預設 100、最多 500。1.2.0 起也記錄配對、網頁登入、角色與綁定、解除配對、配對碼、主機名稱（`entity` 是 `device`、`pairingCode`、`server`；[`audit-history.md`](audit-history.md) §3）。1.3 起可以篩選、有 `outcome`，也記錄失敗的登入（§7.11） |
 | `GET /admin/history` | 修改前後歷史（§7.1，1.2.0） |
 | `GET /admin/schema` | 網頁管理的資料規格（§7.2，1.2.0） |
 | `GET /admin/records`、`GET /admin/records/{entity}/{id}` | 資料清單與詳情（§7.3、§7.4，1.2.0） |
@@ -290,15 +290,15 @@ App 可以在每個請求帶 `X-FleetDispatch-Client: app/<版本>[+<build>][; <
 | `GET …/{id}/impact`、`POST …/{id}/delete` | 刪除的影響預覽與刪除（§7.6，1.2.0） |
 | `POST /admin/requests/{id}/approve`、`…/reject` | 用車申請的核准、退回（§7.7，1.2.0） |
 | `GET /admin/reports/summary`、`GET /admin/reports/export` | 報表的期間摘要與 CSV 匯出（§7.8，1.2.0） |
-| `GET /admin/health` | 主機健康（§7.9，1.3.0） |
-| `GET /admin/web-sessions`、`DELETE /admin/web-sessions/{deviceId}`、`POST /admin/web-sessions/revoke-others` | 網頁工作階段（§7.10，1.3.0） |
-| `GET /admin/audit/export` | 稽核紀錄的 CSV（§7.11，1.3.0） |
+| `GET /admin/health` | 主機健康（§7.9，1.3） |
+| `GET /admin/web-sessions`、`DELETE /admin/web-sessions/{deviceId}`、`POST /admin/web-sessions/revoke-others` | 網頁工作階段（§7.10，1.3） |
+| `GET /admin/audit/export` | 稽核紀錄的 CSV（§7.11，1.3） |
 
 `Device`：`{ "deviceId", "name", "platform", "role", "driverBinding", "pairedAt", "lastSeenAt", "tokenExpiresAt", "revokedAt", "webSession", "sessionUntil" }`
 （時間為毫秒，沒有時 `null`）。`webSession`（1.2.0）：網頁管理以 Cookie 登入時是 `session`（不記住）或 `remember`（記住這個瀏覽器），
 App 與 1.1 的網頁權杖是 `null`；`sessionUntil`：網頁登入的期限。
 
-1.3.0 起另有裝置活動（舊的用戶端可以忽略）：`client`（`{ "version": "8.2.0+21", "os": "ios 19.1" }`；沒有回報時 `null`）、
+1.3 起另有裝置活動（舊的用戶端可以忽略）：`client`（`{ "version": "8.2.0+21", "os": "ios 19.1" }`；沒有回報時 `null`）、
 `lastSyncAt`（最近一次 `/snapshot` 或 `/changes`，最多每 5 分鐘更新一次）、`lastWriteAt`（最近一次有事件被套用），以及 `compatibility`：
 `current`（8.1 以上）、`limited`（8.0：可用，不使用版本與衝突）、`unsupported`（比 8.0 舊）、`unknown`（沒有回報）、`web`（網頁管理）。
 
@@ -439,14 +439,14 @@ App 的資料格式中，巡檢、工單與車趟之間沒有直接的關聯欄�
 只有管理員。期間摘要（里程、費用、稼動率；依車輛、駕駛人、成本中心、日期）與 CSV 匯出（車趟、保養、工單、巡檢），
 計算規則、參數、回應與 CSV 格式見 [`reports.md`](reports.md)。規則與 App 的報表相同，三種實作以同一組固定向量測試。
 
-### 7.9 主機健康 `GET /admin/health`（1.3.0）
+### 7.9 主機健康 `GET /admin/health`（1.3）
 
 只有管理員，只讀取（不寫入資料、稽核與歷史）。回應不含車牌、姓名、裝置名稱與權杖。
 
 ```json
 {
   "time": 1793616000000,
-  "server": { "serverVersion": "1.3.0", "variant": "docker", "runtime": "Node.js 24.24.0", "database": "SQLite 3.54.1",
+  "server": { "serverVersion": "1.3", "variant": "docker", "runtime": "Node.js 24.24.0", "database": "SQLite 3.54.1",
               "schemaVersion": 4, "expectedSchemaVersion": 4, "createdAt": 1793000000000, "historyRetentionDays": 0 },
   "data": { "records": [ { "entity": "trip", "live": 120, "deleted": 3 } ], "history": 812, "audit": 640, "processedEvents": 88,
             "locations": 1, "databaseBytes": 1048576, "cursor": 1234 },
@@ -465,7 +465,7 @@ App 的資料格式中，巡檢、工單與車趟之間沒有直接的關聯欄�
   `totp-suspended`、`recovery-codes-low`（剩 2 組以下）；`totp-off`（建議啟用兩步驟驗證）、
   `denied-requests`（已配對的裝置權限不足的請求，[`authorization.md`](authorization.md) §6）、`conflicts`、`rejected-events`、`orphan-records`（車牌找不到車輛的紀錄）、`stale-devices`。用戶端遇到不認得的 `code` 時照 `severity` 顯示。
 
-### 7.10 網頁工作階段（1.3.0）
+### 7.10 網頁工作階段（1.3）
 
 目前有效的網頁管理登入。App 的配對不在這組端點裡，也不會被它們撤銷。
 
@@ -477,7 +477,7 @@ App 的資料格式中，巡檢、工單與車趟之間沒有直接的關聯欄�
   `codes` 是一併刪除的、這些登入建立而還沒有使用的配對碼（[`authorization.md`](authorization.md) §5；撤銷單一登入與裝置也相同）。
   與「呼叫者仍是可以使用的管理員」的檢查是同一個不可分割的操作。
 
-### 7.11 操作稽核的篩選與匯出（1.3.0）
+### 7.11 操作稽核的篩選與匯出（1.3）
 
 `GET /admin/audit` 的參數都可省略、可以組合：`from`、`to`（毫秒，`from <= at < to`）、`deviceId`（操作者）、`entity`（`data` 是全部的業務資料，不含裝置、配對碼、主機等管理操作）、`id`（資料 ID）、`operation`、
 `outcome`（`ok`、`failed`），加上原本的 `before`、`limit`。格式不對時 `400 invalid_request`。
@@ -488,7 +488,7 @@ App 的資料格式中，巡檢、工單與車趟之間沒有直接的關聯欄�
 - `GET /admin/audit/export?tz=<IANA 時區，預設 UTC>&…`：條件與查詢相同，回應是 CSV（UTF-8＋BOM、CRLF、防公式注入），新的在前。摘要只列車牌、名稱、狀態、角色、原因等欄位，
   不含行程、地點、備註與位置。超過 20,000 筆時 `400 too_many_rows`（不產生不完整的檔案）。每次匯出在稽核紀錄留下一筆 `audit`／`export`（筆數與條件）。
 
-### 7.12 管理員的兩步驟驗證（1.3.0）
+### 7.12 管理員的兩步驟驗證（1.3）
 
 `info.features` 含 `totp`。預設關閉；操作方式與救援見 [`two-step.md`](two-step.md)。驗證碼是 RFC 6238 的 TOTP（SHA-1、6 位數、30 秒，前後各容許一個時間區間），
 同一組驗證碼只能用一次。**啟用之後**，下面的請求本體要另外帶 `totp`（6 位數，可以有空白）或 `recoveryCode`：
@@ -537,8 +537,9 @@ App 的資料格式中，巡檢、工單與車趟之間沒有直接的關聯欄�
 }
 ```
 
-- `features`（1.2.0 新增 `idempotency`、`revision`、`history`、`webSession`；1.3.0 新增 `clientInfo`、`health`、`webSessions`、`auditFilter`、`totp`）：用戶端只在主機宣告時使用對應的能力。`schemaVersion`：資料表版本（1.2.0 是 3、1.3.0 是 4）。
+- `features`（1.2.0 新增 `idempotency`、`revision`、`history`、`webSession`；1.3 新增 `clientInfo`、`health`、`webSessions`、`auditFilter`、`totp`）：用戶端只在主機宣告時使用對應的能力。`schemaVersion`：資料表版本（1.2.0 是 3、1.3 是 4）。
 
+- `serverVersion`：1.3 起只有兩段（`x.y`），之前是三段。只用來顯示；要判斷主機支援什麼，請看 `features`。
 - `variant`：`cloudflare`、`php`、`docker`。
 - `setupRequired`：沒有可以使用的管理員（§3.1；下一次配對要用設定碼）。`setupConfigured`：部署時有設定設定碼。
 - App 驗證主機時先呼叫這個端點：`product` 必須是 `FleetDispatch Server`、`apiVersion` 必須是 1。
@@ -581,7 +582,7 @@ App 的資料格式中，巡檢、工單與車趟之間沒有直接的關聯欄�
 | 401 | `invalid_code` | 配對碼或設定碼錯誤、用過、過期 |
 | 403 | `forbidden` | 角色不允許這個端點或操作 |
 | 403 | `csrf_failed` | 網頁管理的請求沒有通過來源檢查（§13.1） |
-| 403 | `https_required` | 主機設定為只接受 HTTPS（1.3.0，[`deployment-security.md`](deployment-security.md) §1）；`GET /info` 除外。App 應提示改用 `https://` 的網址，不要當成解除配對 |
+| 403 | `https_required` | 主機設定為只接受 HTTPS（1.3，[`deployment-security.md`](deployment-security.md) §1）；`GET /info` 除外。App 應提示改用 `https://` 的網址，不要當成解除配對 |
 | 403 | `admin_only` | `POST /web/login` 用了不是管理員的配對碼（配對碼不會被用掉） |
 | 403 | `not_web_session` | `POST /web/upgrade` 用了 App 的權杖 |
 | 404 | `not_found` | 端點或資源不存在 |
@@ -696,7 +697,7 @@ App 的資料格式中，巡檢、工單與車趟之間沒有直接的關聯欄�
 | --- | --- | --- |
 | 1.0.x、1.1.x | 支援 | 支援：`/info` 沒有宣告 `revision`，不帶 `expectedRevision`，照最後寫入者勝（與 8.0 相同） |
 | 1.2.0 | 支援：不帶 `expectedRevision`、不讀 `revision`／`revisions`／`duplicate`，行為與 1.1 相同；刪除有進行中車趟的車輛會被拒絕（App 本身也不允許） | 支援：讀 `/info` 的 `features`；記下 `revisions`／`revision`，修改與刪除帶 `expectedRevision`（建立不帶），處理 `conflict`（見下方） |
-| 1.3.0 | 支援，與 1.2.0 相同 | 支援，與 1.2.0 相同；兩者都不回報版本，裝置清單顯示「未知版本」 |
+| 1.3 | 支援，與 1.2.0 相同 | 支援，與 1.2.0 相同；兩者都不回報版本，裝置清單顯示「未知版本」 |
 
 App 8.1 使用 1.2.0 能力的方式（用戶端的參考實作；其他用戶端可以照做，也可以不用）：
 - **能力**：連線時與每 6 小時讀一次 `GET /info` 的 `features`，只在宣告 `revision` 時帶 `expectedRevision`；主機從 1.1 升級到 1.2.0 後，下一次同步補做一次全量取得 `revisions`。

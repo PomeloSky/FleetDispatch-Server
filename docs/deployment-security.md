@@ -1,4 +1,4 @@
-# 部署安全（1.3.0）
+# 部署安全（1.3）
 
 三種部署方式共同的連線、權限與機密設定。架設步驟見 [`setup-cloudflare.md`](setup-cloudflare.md)、[`setup-docker.md`](setup-docker.md)、[`setup-php-mysql.md`](setup-php-mysql.md)。
 

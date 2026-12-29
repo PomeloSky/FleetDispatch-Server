@@ -67,11 +67,11 @@ Node 24.24.0、npm ci（package-lock.json）、Docker 29.10.2、Playwright 1.63.
 | 情境 | Docker／Node | PHP＋SQLite | MariaDB 10.6 | MySQL 8.0 | Cloudflare D1（本機） |
 | --- | --- | --- | --- | --- | --- |
 | 空的資料庫 | PASS | PASS | PASS | PASS | PASS |
-| 1.2.0 → 1.3.0（資料、登入、稽核、歷史不變） | PASS | PASS | PASS | PASS | PASS |
+| 1.2.0 → 1.3（資料、登入、稽核、歷史不變） | PASS | PASS | PASS | PASS | PASS |
 | 升級中斷後重新啟動、再次啟動 | PASS | PASS | PASS | PASS | NOT RUN |
 | 升級時同時進來的 24 個請求（三輪） | PASS（六個執行環境） | PASS | PASS | PASS | NOT RUN（共用程式同左） |
-| 1.1.0 → 1.3.0（跳版） | PASS | PASS | PASS | PASS | NOT RUN |
-| 以 1.1.0、1.2.0 當時的程式建立主機，再換成 1.3.0 | NOT RUN | NOT RUN | PASS | PASS | NOT RUN |
+| 1.1.0 → 1.3（跳版） | PASS | PASS | PASS | PASS | NOT RUN |
+| 以 1.1.0、1.2.0 當時的程式建立主機，再換成 1.3 | NOT RUN | NOT RUN | PASS | PASS | NOT RUN |
 | 帳號沒有建表權限：說明缺少的權限，手動補齊後繼續 | — | — | PASS | PASS | — |
 
 最後兩列與 MySQL、MariaDB 的跳版由 `conformance/upgrade-mysql-local.test.mjs` 執行。55397c1 另外在獨立的驗證環境重跑過五種組合、瀏覽器實測、只接受 HTTPS、容器的限制，
@@ -121,7 +121,7 @@ Node 24.24.0、npm ci（package-lock.json）、Docker 29.10.2、Playwright 1.63.
 
 ## 部署與回復
 
-- 升級：先備份 → 以新版本預檢 → 更新程式 → 確認 `serverVersion` 是 1.3.0、`schemaVersion` 是 4（[`../migration.md`](../migration.md)）。App 不需要同時更新。
+- 升級：先備份 → 以新版本預檢 → 更新程式 → 確認 `serverVersion` 是 1.3、`schemaVersion` 是 4（[`../migration.md`](../migration.md)）。App 不需要同時更新。
 - 回復：停止主機、還原升級前的備份、換回 1.2.0 的程式。不還原備份時 1.2.0 仍能讀寫，但不檢查兩步驟驗證。
 - 1.3 的新功能（兩步驟驗證、只接受 HTTPS）預設都是關閉，升級後現有的登入與配對照舊。
 

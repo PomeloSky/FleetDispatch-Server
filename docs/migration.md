@@ -7,9 +7,9 @@
 | 1 | 1.0.0–1.1.x | 初版 |
 | 2 | 1.2.0 | `fd_records.revision`（每筆資料的版本；既有資料從 1 開始）、`fd_record_history`（修改前後歷史，含 `outcome` 套用結果）、`fd_processed_events`（已處理事件，冪等）；清除 1.0–1.1 稽核紀錄中駕駛人的摘要（個資）；`fd_meta` 的 `guard`（多筆不可分割寫入用） |
 | 3 | 1.2.0 | `fd_devices.web_session`、`session_until`（網頁管理以 HttpOnly Cookie 登入的種類與期限，[`protocol.md`](protocol.md) §13.1）；1.0–1.1 網頁管理存在瀏覽器的權杖（`platform` 是 `web`）最多再用 30 天、不再延長（期間內開啟網頁管理會自動換成 Cookie）；MySQL 的 `fd_record_history.changed_fields` 改為 `MEDIUMTEXT`（欄位很多的內容超過 TEXT 的 64 KB） |
-| 4 | 1.3.0 | `fd_devices` 的 `client_version`、`client_os`、`last_sync_at`、`last_write_at`（裝置活動；既有的裝置是未知）；`fd_audit.outcome`（操作的結果；既有的紀錄都是 `ok`）與時間索引；`fd_totp`、`fd_recovery_codes`（兩步驟驗證）。只新增欄位與資料表，不改既有的資料 |
+| 4 | 1.3 | `fd_devices` 的 `client_version`、`client_os`、`last_sync_at`、`last_write_at`（裝置活動；既有的裝置是未知）；`fd_audit.outcome`（操作的結果；既有的紀錄都是 `ok`）與時間索引；`fd_totp`、`fd_recovery_codes`（兩步驟驗證）。只新增欄位與資料表，不改既有的資料 |
 
-## 升級預檢（1.3.0）
+## 升級預檢（1.3）
 
 **下載新版本之後、啟動之前**，以新版本的程式檢查現有的資料庫：列出目前與升級後的版本、會執行的遷移、資料筆數、備份方式，以及要先處理的項目。只讀取，不修改任何資料，主機執行中也可以使用。
 
@@ -46,13 +46,13 @@
 - 資料表已經手動匯入（帳號沒有建表權限）：請先匯入新版的 `php/schema/mysql.sql` 中 1.2.0 的兩個資料表，並以
   `ALTER TABLE fd_records ADD COLUMN revision BIGINT NOT NULL DEFAULT 0` 與
   `ALTER TABLE fd_devices ADD COLUMN web_session VARCHAR(16) NULL, ADD COLUMN session_until BIGINT NULL` 補欄位，主機會把版本更新為 3。
-  1.3.0 另外需要 `fd_totp`、`fd_recovery_codes` 兩個資料表，以及 `mysql.sql` 中 `fd_devices`、`fd_audit` 新增的欄位與索引，補齊後主機會把版本更新為 4。
+  1.3 另外需要 `fd_totp`、`fd_recovery_codes` 兩個資料表，以及 `mysql.sql` 中 `fd_devices`、`fd_audit` 新增的欄位與索引，補齊後主機會把版本更新為 4。
 - 手動匯入、還沒有版本紀錄的資料表（主機第一次啟動前以 phpMyAdmin 匯入結構檔）：主機依實際的欄位與資料表判斷版本
-  （1.1 的結構檔視為 1、1.2.0 的結構檔視為 3、1.3.0 視為 4），只補缺少的部分。
+  （1.1 的結構檔視為 1、1.2.0 的結構檔視為 3、1.3 視為 4），只補缺少的部分。
 
 ## 降版
 
-不支援；1.3.0 起，主機遇到較新的資料表會拒絕執行。1.3.0 的資料表換回 1.2.0 的程式時（1.2.0 沒有這項檢查），1.2.0 仍可讀寫（只多了它不使用的欄位與資料表），但不會更新裝置活動與稽核的結果，**也不檢查兩步驟驗證與只接受 HTTPS 的設定**：啟用過兩步驟驗證時，換回 1.2.0 後只要配對碼就能登入。請還原升級前的備份，並儘快再升級。
+不支援；1.3 起，主機遇到較新的資料表會拒絕執行。1.3 的資料表換回 1.2.0 的程式時（1.2.0 沒有這項檢查），1.2.0 仍可讀寫（只多了它不使用的欄位與資料表），但不會更新裝置活動與稽核的結果，**也不檢查兩步驟驗證與只接受 HTTPS 的設定**：啟用過兩步驟驗證時，換回 1.2.0 後只要配對碼就能登入。請還原升級前的備份，並儘快再升級。
 升級到 1.2.0 後若要回到 1.1.x，請還原升級前的備份（1.1.x 讀得到 1.2.0 的資料表，但不會更新 `revision`、不寫歷史；之後再升級時版本不會再遷移，`revision` 會與實際的修改次數不符）。
 不還原備份而直接換回 1.1.x 的程式時，1.2.0 的網頁登入（權杖只在 Cookie）在 1.1.x 不能使用，網頁管理要重新登入；App 不受影響。
 
